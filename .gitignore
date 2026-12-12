@@ -1,0 +1,17 @@
+# 构建产物
+dist/
+release/*.zip
+build/vendor/
+build/webview2.zip
+*.user
+*.suo
+
+# 系统
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 编辑器
+.vs/
+.vscode/
+.idea/
