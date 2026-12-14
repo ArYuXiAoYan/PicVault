@@ -1,10 +1,11 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -55,6 +56,7 @@ namespace PicVault
         string thumbDir;
         string webRoot;
         string stateFile;
+        string indexDir;
 
         AppState st = new AppState();
         Dictionary<string, string> hostOf = new Dictionary<string, string>();   // srcId -> virtual host
@@ -111,6 +113,8 @@ namespace PicVault
                 ExtractPage();
             }
             stateFile = Path.Combine(dataDir, "state.json");
+            indexDir = Path.Combine(dataDir, "index");
+            try { Directory.CreateDirectory(indexDir); } catch { }
         }
 
         void ExtractPage()
@@ -227,7 +231,7 @@ namespace PicVault
             {
                 case "boot": SendBoot(rid); break;
                 case "pickFolder": PickFolder(rid); break;
-                case "scan": Scan(Convert.ToString(Get(msg, "srcId"))); break;
+                case "scan": Scan(Convert.ToString(Get(msg, "srcId")), msg.ContainsKey("full") && Convert.ToBoolean(msg["full"])); break;
                 case "removeSource": RemoveSource(Convert.ToString(Get(msg, "srcId"))); break;
                 case "reveal": Reveal(msg); break;
                 case "saveUi": SaveUi(msg); break;
@@ -235,6 +239,10 @@ namespace PicVault
                 case "clearCache": ClearCache(rid); break;
                 case "thumb": SendSingleThumb(msg); break;
                 case "cancelScan": cancelScan = true; break;
+                case "copyFiles": Guard(rid, cmd, delegate { CopyFiles(rid, msg); }); break;
+                case "deleteFiles": Guard(rid, cmd, delegate { DeleteFiles(rid, msg); }); break;
+                case "exportFiles": Guard(rid, cmd, delegate { ExportFiles(rid, msg); }); break;
+                case "openFolder": Guard(rid, cmd, delegate { OpenFolder(rid, msg); }); break;
             }
         }
 
@@ -302,7 +310,7 @@ namespace PicVault
             });
             if (exist != null)
             {
-                Send(new Dictionary<string, object> { { "ev", "toast" }, { "text", "这个文件夹已经在图源里了" }, { "rid", rid } });
+                Send(new Dictionary<string, object> { { "ev", "toast" }, { "text", "这个早就收好啦～人家记得的哦" }, { "rid", rid } });
                 return;
             }
 
@@ -331,6 +339,7 @@ namespace PicVault
             hostOf.Remove(srcId);
             srcPath.Remove(srcId);
             fileCache.Remove(srcId);
+            try { File.Delete(IndexFile(srcId)); } catch { }
             RemapSources();
         }
 
@@ -346,7 +355,7 @@ namespace PicVault
             return Array.IndexOf(GdiExts, e) >= 0;
         }
 
-        void Scan(string srcId)
+        void Scan(string srcId, bool full)
         {
             string root;
             if (!srcPath.TryGetValue(srcId, out root) || !Directory.Exists(root))
@@ -368,7 +377,356 @@ namespace PicVault
             }
             string sip = srcId;
             string sRoot = root;
-            Task.Run(delegate { DoScan(sip, sRoot); });
+            bool forceFull = full;
+
+            Task.Run(delegate
+            {
+                if (forceFull)
+                {
+                    DoScan(sip, sRoot);
+                    return;
+                }
+
+                List<FileItem> items;
+                Dictionary<string, long> dirs;
+                string vol;
+                ulong jid;
+                long nextUsn, indexedAt;
+
+                if (LoadIndex(sip, out items, out dirs, out vol, out jid, out nextUsn, out indexedAt))
+                {
+                    // 立即用上次的索引渲染，随后再做增量校验
+                    fileCache[sip] = items;
+                    SendIndex[sip] = 0;
+                    Send(new Dictionary<string, object> { { "ev", "scanBegin" }, { "srcId", sip } });
+                    Send(new Dictionary<string, object>
+                    {
+                        { "ev", "cacheIndex" }, { "srcId", sip }, { "total", items.Count }, { "indexedAt", indexedAt }
+                    });
+                    Flush(sip, items, true);
+                    Verify(sip, sRoot, items, dirs, vol, jid, nextUsn);
+                }
+                else
+                {
+                    DoScan(sip, sRoot);
+                }
+            });
+        }
+
+        /* ---------------- 索引：落盘快照 ---------------- */
+        string IndexFile(string srcId) { return Path.Combine(indexDir, "s_" + srcId + ".idx"); }
+
+        string VolumeOf(string root)
+        {
+            try { return Path.GetPathRoot(root).TrimEnd('\\'); }
+            catch { return ""; }
+        }
+
+        void SaveIndex(string srcId, string root, List<FileItem> items)
+        {
+            try
+            {
+                ulong jid = 0; long f = 0, n = 0;
+                TryGetUsn(VolumeOf(root), out jid, out f, out n);
+
+                StringBuilder sb = new StringBuilder(1 << 22);
+                sb.Append("PV2\n");
+                sb.Append(DateTime.UtcNow.Ticks).Append('|').Append(items.Count).Append('|')
+                  .Append(VolumeOf(root)).Append('|').Append(jid).Append('|').Append(n).Append('\n');
+
+                // 目录 mtime 快照（含根目录本身）
+                try
+                {
+                    long rootT = Directory.GetLastWriteTimeUtc(root).Ticks;
+                    sb.Append("D\t\t").Append(rootT).Append('\n');   // rel 为空 = 根目录
+                    foreach (string d in Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories))
+                    {
+                        string rel = d.Substring(root.Length).TrimStart('\\', '/').Replace('\\', '/');
+                        long t = 0;
+                        try { t = Directory.GetLastWriteTimeUtc(d).Ticks; } catch { continue; }
+                        sb.Append("D\t").Append(rel).Append('\t').Append(t).Append('\n');
+                    }
+                }
+                catch { }
+
+                foreach (FileItem it in items)
+                    sb.Append("F\t").Append(it.rel).Append('\t').Append(it.size).Append('\t').Append(it.mtime).Append('\n');
+
+                string path = IndexFile(srcId);
+                string tmp = path + ".tmp";
+                File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+                if (File.Exists(path)) File.Delete(path);
+                File.Move(tmp, path);
+            }
+            catch { }
+        }
+
+        bool LoadIndex(string srcId, out List<FileItem> items, out Dictionary<string, long> dirs,
+                       out string volume, out ulong jid, out long nextUsn, out long indexedAt)
+        {
+            items = null; dirs = null; volume = ""; jid = 0; nextUsn = -1; indexedAt = 0;
+            string p = IndexFile(srcId);
+            if (!File.Exists(p)) return false;
+            try
+            {
+                string[] lines = File.ReadAllLines(p, Encoding.UTF8);
+                if (lines.Length < 2 || !lines[0].StartsWith("PV2")) return false;
+                string[] head = lines[1].Split('|');
+                if (head.Length < 5) return false;
+                long.TryParse(head[0], out indexedAt);
+                volume = head[2];
+                ulong.TryParse(head[3], out jid);
+                long.TryParse(head[4], out nextUsn);
+
+                dirs = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                items = new List<FileItem>(Math.Max(16, lines.Length));
+                for (int i = 2; i < lines.Length; i++)
+                {
+                    string ln = lines[i];
+                    if (ln.Length < 3) continue;
+                    string[] parts = ln.Split('\t');
+                    if (ln[0] == 'D' && parts.Length >= 3)
+                    {
+                        long t;
+                        if (long.TryParse(parts[2], out t)) dirs[parts[1]] = t;
+                    }
+                    else if (ln[0] == 'F' && parts.Length >= 4)
+                    {
+                        FileItem it = new FileItem();
+                        it.rel = parts[1];
+                        it.name = it.rel.Contains("/") ? it.rel.Substring(it.rel.LastIndexOf('/') + 1) : it.rel;
+                        long sz = 0, mt = 0;
+                        long.TryParse(parts[2], out sz);
+                        long.TryParse(parts[3], out mt);
+                        it.size = sz;
+                        it.mtime = mt;
+                        items.Add(it);
+                    }
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        /* ---------------- NTFS USN 日志（用于"卷上没动过"的快速判定） ---------------- */
+        const uint GENERIC_READ = 0x80000000;
+        const uint FILE_SHARE_READ = 0x1;
+        const uint FILE_SHARE_WRITE = 0x2;
+        const uint OPEN_EXISTING = 3;
+        const uint FSCTL_QUERY_USN_JOURNAL = 0x000900f4;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct USN_JOURNAL_DATA
+        {
+            public ulong UsnJournalID;
+            public long FirstUsn;
+            public long NextUsn;
+            public long LowestValidUsn;
+            public long MaxUsn;
+            public ulong MaximumSize;
+            public ulong AllocationDelta;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr CreateFileW(string path, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(IntPtr h, uint code, IntPtr inBuf, uint inSize, IntPtr outBuf, uint outSize, out uint ret, IntPtr ov);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool CloseHandle(IntPtr h);
+
+        static bool TryGetUsn(string volume, out ulong journalId, out long firstUsn, out long nextUsn)
+        {
+            journalId = 0; firstUsn = 0; nextUsn = 0;
+            if (string.IsNullOrEmpty(volume)) return false;
+            IntPtr h = IntPtr.Zero;
+            IntPtr buf = IntPtr.Zero;
+            try
+            {
+                h = CreateFileW(@"\\.\" + volume, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+                if (h.ToInt64() == -1) return false;
+
+                int size = Marshal.SizeOf(typeof(USN_JOURNAL_DATA));
+                buf = Marshal.AllocHGlobal(size);
+                uint ret;
+                if (!DeviceIoControl(h, FSCTL_QUERY_USN_JOURNAL, IntPtr.Zero, 0, buf, (uint)size, out ret, IntPtr.Zero))
+                    return false;
+
+                USN_JOURNAL_DATA d = (USN_JOURNAL_DATA)Marshal.PtrToStructure(buf, typeof(USN_JOURNAL_DATA));
+                journalId = d.UsnJournalID;
+                firstUsn = d.FirstUsn;
+                nextUsn = d.NextUsn;
+                return true;
+            }
+            catch { return false; }
+            finally
+            {
+                if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+                if (h != IntPtr.Zero && h.ToInt64() != -1) CloseHandle(h);
+            }
+        }
+
+        /* ---------------- 增量校验：目录级比对 + USN 短路 ---------------- */
+        void Verify(string srcId, string root, List<FileItem> items, Dictionary<string, long> dirs,
+                    string volume, ulong jid, long nextUsn)
+        {
+            // 1) USN 快速短路：卷上没有任何新变更 → 索引直接有效
+            ulong curJid; long curFirst, curNext;
+            if (TryGetUsn(volume, out curJid, out curFirst, out curNext) && curJid == jid && nextUsn >= 0)
+            {
+                if (curNext == nextUsn)
+                {
+                    fileCache[srcId] = items;
+                    Send(new Dictionary<string, object>
+                    {
+                        { "ev", "verified" }, { "srcId", srcId }, { "patched", 0 },
+                        { "total", items.Count }, { "via", "usn" }
+                    });
+                    return;
+                }
+                if (curFirst > nextUsn)
+                {
+                    // 日志被截断/重建，无法确认增量，退化为全量扫描
+                    DoScan(srcId, root);
+                    return;
+                }
+            }
+
+            // 2) 目录级比对
+            Dictionary<string, List<FileItem>> byDir = new Dictionary<string, List<FileItem>>(StringComparer.OrdinalIgnoreCase);
+            foreach (FileItem it in items)
+            {
+                string d = it.rel.Contains("/") ? it.rel.Substring(0, it.rel.LastIndexOf('/')) : "";
+                List<FileItem> lst;
+                if (!byDir.TryGetValue(d, out lst)) { lst = new List<FileItem>(); byDir[d] = lst; }
+                lst.Add(it);
+            }
+
+            List<object> added = new List<object>();
+            List<string> removed = new List<string>();
+            List<object> changed = new List<object>();
+
+            List<string> curDirs = new List<string>();
+            curDirs.Add("");
+            try
+            {
+                foreach (string d in Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories))
+                    curDirs.Add(d.Substring(root.Length).TrimStart('\\', '/').Replace('\\', '/'));
+            }
+            catch { DoScan(srcId, root); return; }
+
+            HashSet<string> curSet = new HashSet<string>(curDirs, StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, long> kv in dirs)
+            {
+                if (curSet.Contains(kv.Key)) continue;
+                List<FileItem> lst;
+                if (byDir.TryGetValue(kv.Key, out lst)) foreach (FileItem it in lst) removed.Add(it.rel);
+            }
+
+            foreach (string d in curDirs)
+            {
+                long old;
+                bool isNew = !dirs.TryGetValue(d, out old);
+                string full = d.Length == 0 ? root : Path.Combine(root, d.Replace('/', '\\'));
+                long cur;
+                try { cur = Directory.GetLastWriteTimeUtc(full).Ticks; } catch { continue; }
+                if (!isNew && old == cur) continue;
+
+                List<FileItem> oldList;
+                if (!byDir.TryGetValue(d, out oldList)) oldList = new List<FileItem>();
+                Dictionary<string, FileItem> oldByRel = new Dictionary<string, FileItem>(StringComparer.OrdinalIgnoreCase);
+                foreach (FileItem it in oldList) oldByRel[it.rel] = it;
+
+                HashSet<string> curNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    foreach (string fp in Directory.EnumerateFiles(full))
+                    {
+                        if (!IsImage(fp)) continue;
+                        FileInfo fi;
+                        try { fi = new FileInfo(fp); } catch { continue; }
+                        string rel = d.Length == 0 ? fi.Name : d + "/" + fi.Name;
+                        curNames.Add(rel);
+                        long mtime = ToUnix(fi.LastWriteTimeUtc);
+                        FileItem oldIt;
+                        if (oldByRel.TryGetValue(rel, out oldIt))
+                        {
+                            if (oldIt.size != fi.Length || oldIt.mtime != mtime)
+                                changed.Add(new Dictionary<string, object>
+                                {
+                                    { "rel", rel }, { "name", fi.Name }, { "size", fi.Length }, { "mtime", mtime }
+                                });
+                        }
+                        else
+                        {
+                            added.Add(new Dictionary<string, object>
+                            {
+                                { "rel", rel }, { "name", fi.Name }, { "size", fi.Length }, { "mtime", mtime }
+                            });
+                        }
+                    }
+                }
+                catch { }
+
+                foreach (FileItem it in oldList)
+                    if (!curNames.Contains(it.rel)) removed.Add(it.rel);
+            }
+
+            if (added.Count == 0 && removed.Count == 0 && changed.Count == 0)
+            {
+                SaveIndex(srcId, root, items);
+                fileCache[srcId] = items;
+                Send(new Dictionary<string, object>
+                {
+                    { "ev", "verified" }, { "srcId", srcId }, { "patched", 0 },
+                    { "total", items.Count }, { "via", "tree" }
+                });
+                return;
+            }
+
+            // 3) 应用补丁并回写索引
+            HashSet<string> remSet = new HashSet<string>(removed, StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, FileItem> nextByRel = new Dictionary<string, FileItem>(StringComparer.OrdinalIgnoreCase);
+            List<FileItem> next = new List<FileItem>(items.Count + added.Count);
+            foreach (FileItem it in items)
+            {
+                if (remSet.Contains(it.rel)) continue;
+                next.Add(it);
+                nextByRel[it.rel] = it;
+            }
+            foreach (object o in changed)
+            {
+                Dictionary<string, object> cd = (Dictionary<string, object>)o;
+                string rel = Convert.ToString(cd["rel"]);
+                FileItem it;
+                if (nextByRel.TryGetValue(rel, out it))
+                {
+                    it.size = Convert.ToInt64(cd["size"]);
+                    it.mtime = Convert.ToInt64(cd["mtime"]);
+                }
+            }
+            foreach (object o in added)
+            {
+                Dictionary<string, object> ad = (Dictionary<string, object>)o;
+                FileItem it = new FileItem();
+                it.rel = Convert.ToString(ad["rel"]);
+                it.name = Convert.ToString(ad["name"]);
+                it.size = Convert.ToInt64(ad["size"]);
+                it.mtime = Convert.ToInt64(ad["mtime"]);
+                next.Add(it);
+            }
+
+            fileCache[srcId] = next;
+            SaveIndex(srcId, root, next);
+
+            Send(new Dictionary<string, object>
+            {
+                { "ev", "patch" }, { "srcId", srcId },
+                { "added", added }, { "removed", removed }, { "changed", changed },
+                { "total", next.Count }, { "via", "tree" }
+            });
         }
 
         void DoScan(string srcId, string root)
@@ -403,6 +761,7 @@ namespace PicVault
             Flush(srcId, all, true);
             if (err != null) Send(new Dictionary<string, object> { { "ev", "scanError" }, { "srcId", srcId }, { "message", err } });
             // 缩略图改为按需生成（前端请求哪张生成哪张），不再全量预生成
+            if (!cancelScan) SaveIndex(srcId, root, all);
         }
 
         long ToUnix(DateTime utc)
@@ -698,9 +1057,231 @@ namespace PicVault
             }
         }
 
-        void SaveUi(Dictionary<string, object> msg)
+        /* ---------------- 文件操作：复制 / 删除(回收站) / 导出 / 打开目录 ---------------- */
+        List<Dictionary<string, object>> GetItemList(Dictionary<string, object> msg)
         {
-            object ui = Get(msg, "ui");
+            List<Dictionary<string, object>> list = new List<Dictionary<string, object>>();
+            object v;
+            if (msg == null || !msg.TryGetValue("items", out v) || v == null) return list;
+            System.Collections.IEnumerable ie = v as System.Collections.IEnumerable;
+            if (ie == null || v is string) return list;
+            foreach (object o in ie)
+            {
+                Dictionary<string, object> d = o as Dictionary<string, object>;
+                if (d == null)
+                {
+                    System.Collections.IDictionary idict = o as System.Collections.IDictionary;
+                    if (idict != null)
+                    {
+                        d = new Dictionary<string, object>();
+                        foreach (System.Collections.DictionaryEntry de in idict)
+                            d[Convert.ToString(de.Key)] = de.Value;
+                    }
+                }
+                if (d != null) list.Add(d);
+            }
+            return list;
+        }
+
+        string FullOf(object srcIdObj, object relObj)
+        {
+            string srcId = Convert.ToString(srcIdObj);
+            string rel = Convert.ToString(relObj);
+            if (string.IsNullOrEmpty(srcId) || string.IsNullOrEmpty(rel)) return null;
+            string root;
+            if (!srcPath.TryGetValue(srcId, out root) || string.IsNullOrEmpty(root)) return null;
+            return Path.Combine(root, rel.Replace('/', '\\'));
+        }
+
+        void Guard(string rid, string cmd, Action body)
+        {
+            try { body(); }
+            catch (Exception ex)
+            {
+                Reply(rid, new Dictionary<string, object>
+                {
+                    { "fail", 1 },
+                    { "ok", 0 },
+                    { "okRel", new List<string>() },
+                    { "firstErr", cmd + ": " + ex.GetType().Name + " " + ex.Message }, { "tb", (ex.StackTrace ?? "").Replace("\r", " ").Replace("\n", " | ") }
+                });
+            }
+        }
+        void Reply(string rid, Dictionary<string, object> extra)
+        {
+            Dictionary<string, object> m = new Dictionary<string, object>();
+            m["ev"] = "reply";
+            m["rid"] = rid;
+            if (extra != null) foreach (KeyValuePair<string, object> kv in extra) m[kv.Key] = kv.Value;
+            Send(m);
+        }
+
+        void CopyFiles(string rid, Dictionary<string, object> msg)
+        {
+            List<string> paths = new List<string>();
+            foreach (Dictionary<string, object> d in GetItemList(msg))
+            {
+                string p = FullOf(Get(d, "srcId"), Get(d, "rel"));
+                if (p != null && File.Exists(p)) paths.Add(p);
+            }
+            bool ok = false;
+            try
+            {
+                if (paths.Count > 0)
+                {
+                    System.Collections.Specialized.StringCollection sc = new System.Collections.Specialized.StringCollection();
+                    foreach (string p in paths) sc.Add(p);
+                    Clipboard.SetFileDropList(sc);
+                    ok = true;
+                }
+            }
+            catch { }
+            Reply(rid, new Dictionary<string, object> { { "ok", ok }, { "count", paths.Count } });
+        }
+
+        void DeleteFiles(string rid, Dictionary<string, object> msg)
+        {
+            List<string> okRel = new List<string>();
+            List<string> okSrc = new List<string>();
+            int fail = 0;
+            string firstErr = "";
+
+            foreach (Dictionary<string, object> d in GetItemList(msg))
+            {
+                string srcId = Convert.ToString(Get(d, "srcId"));
+                string rel = Convert.ToString(Get(d, "rel"));
+                string p = FullOf(Get(d, "srcId"), Get(d, "rel"));
+                if (p == null) { fail++; continue; }
+                if (!File.Exists(p)) { okRel.Add(rel); okSrc.Add(srcId); continue; }
+                try
+                {
+                    // 一律走回收站；不支持回收站的位置会抛异常，绝不退化成永久删除
+                    Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(
+                        p,
+                        Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                        Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                    okRel.Add(rel);
+                    okSrc.Add(srcId);
+                }
+                catch (Exception ex)
+                {
+                    fail++;
+                    if (firstErr.Length == 0) firstErr = ex.Message;
+                }
+            }
+
+            // 同步内存缓存与磁盘索引
+            if (okRel.Count > 0)
+            {
+                foreach (SourceState s in st.sources)
+                {
+                    HashSet<string> rels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < okRel.Count; i++) if (okSrc[i] == s.id) rels.Add(okRel[i]);
+                    if (rels.Count == 0) continue;
+                    List<FileItem> cur;
+                    if (!fileCache.TryGetValue(s.id, out cur) || cur == null) continue;
+                    int before = cur.Count;
+                    cur.RemoveAll(delegate (FileItem it) { return rels.Contains(it.rel); });
+                    if (cur.Count != before)
+                    {
+                        string root;
+                        if (srcPath.TryGetValue(s.id, out root) && Directory.Exists(root)) SaveIndex(s.id, root, cur);
+                    }
+                }
+            }
+
+            
+            Reply(rid, new Dictionary<string, object>
+            {
+                { "okRel", okRel }, { "fail", fail }, { "firstErr", firstErr }
+            });
+        }
+
+        void ExportFiles(string rid, Dictionary<string, object> msg)
+        {
+            string target = null;
+            try
+            {
+                using (FolderBrowserDialog dlg = new FolderBrowserDialog())
+                {
+                    dlg.Description = "选择导出到哪个文件夹";
+                    dlg.ShowNewFolderButton = true;
+                    if (dlg.ShowDialog() != DialogResult.OK)
+                    {
+                        Reply(rid, new Dictionary<string, object> { { "cancelled", true } });
+                        return;
+                    }
+                    target = dlg.SelectedPath;
+                }
+            }
+            catch (Exception ex)
+            {
+                Reply(rid, new Dictionary<string, object> { { "ok", 0 }, { "fail", 1 }, { "firstErr", ex.Message } });
+                return;
+            }
+
+            List<Dictionary<string, object>> list = GetItemList(msg);
+            HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int ok = 0, fail = 0;
+            string firstErr = "";
+
+            foreach (Dictionary<string, object> d in list)
+            {
+                string p = FullOf(Get(d, "srcId"), Get(d, "rel"));
+                string name = Convert.ToString(Get(d, "name"));
+                if (string.IsNullOrEmpty(name) && p != null) name = Path.GetFileName(p);
+                if (p == null || name == null) { fail++; continue; }
+                try
+                {
+                    string dest = Path.Combine(target, UniqueName(name, used));
+                    File.Copy(p, dest, false);
+                    ok++;
+                }
+                catch (Exception ex)
+                {
+                    fail++;
+                    if (firstErr.Length == 0) firstErr = ex.Message;
+                }
+            }
+
+            Reply(rid, new Dictionary<string, object>
+            {
+                { "ok", ok }, { "fail", fail }, { "firstErr", firstErr }, { "cancelled", false }, { "dir", target }
+            });
+        }
+
+        static string UniqueName(string name, HashSet<string> used)
+        {
+            if (used.Add(name)) return name;
+            string baseName = Path.GetFileNameWithoutExtension(name);
+            string ext = Path.GetExtension(name);
+            int i = 1;
+            while (true)
+            {
+                i++;
+                string cand = baseName + " (" + i + ")" + ext;
+                if (used.Add(cand)) return cand;
+            }
+        }
+
+        void OpenFolder(string rid, Dictionary<string, object> msg)
+        {
+            string path = Convert.ToString(Get(msg, "path"));
+            bool ok = false;
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && Directory.Exists(path))
+                {
+                    System.Diagnostics.Process.Start("explorer.exe", "\"" + path + "\"");
+                    ok = true;
+                }
+            }
+            catch { }
+            Reply(rid, new Dictionary<string, object> { { "ok", ok } });
+        }
+
+        void SaveUi(Dictionary<string, object> msg)
+        {            object ui = Get(msg, "ui");
             Dictionary<string, object> d = ui as Dictionary<string, object>;
             if (d != null) st.ui = d;
             SaveState();
