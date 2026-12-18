@@ -1,7 +1,8 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Windows.Media.Imaging;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -54,9 +55,14 @@ namespace PicVault
         string dataDir;
         string cacheDir;
         string thumbDir;
+        string viewDir;
+        string bgDir;
         string webRoot;
         string stateFile;
         string indexDir;
+        readonly object viewLock = new object();
+        BitmapSource viewMaster = null;
+        string viewMasterKey = null;
 
         AppState st = new AppState();
         Dictionary<string, string> hostOf = new Dictionary<string, string>();   // srcId -> virtual host
@@ -96,8 +102,17 @@ namespace PicVault
             dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PicVault");
             cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PicVault", "cache");
             thumbDir = Path.Combine(cacheDir, "thumbs");
+            viewDir = Path.Combine(cacheDir, "view");
+            bgDir = Path.Combine(dataDir, "bg");
             Directory.CreateDirectory(dataDir);
             Directory.CreateDirectory(thumbDir);
+            try { Directory.CreateDirectory(bgDir); } catch { }
+            try
+            {
+                Directory.CreateDirectory(viewDir);
+                foreach (FileInfo vf in new DirectoryInfo(viewDir).GetFiles("*.jpg")) { try { vf.Delete(); } catch { } }
+            }
+            catch { }
 
             // 页面文件放在安装目录下；不可写时退回程序数据目录
             webRoot = Path.Combine(installDir, "web");
@@ -210,6 +225,10 @@ namespace PicVault
             catch { }
             try { core.SetVirtualHostNameToFolderMapping("cache.pv", thumbDir, CoreWebView2HostResourceAccessKind.Allow); }
             catch { }
+            try { core.SetVirtualHostNameToFolderMapping("view.pv", viewDir, CoreWebView2HostResourceAccessKind.Allow); }
+            catch { }
+            try { core.SetVirtualHostNameToFolderMapping("bg.pv", bgDir, CoreWebView2HostResourceAccessKind.Allow); }
+            catch { }
 
             RemapSources();
             core.WebMessageReceived += OnMessage;
@@ -243,6 +262,11 @@ namespace PicVault
                 case "deleteFiles": Guard(rid, cmd, delegate { DeleteFiles(rid, msg); }); break;
                 case "exportFiles": Guard(rid, cmd, delegate { ExportFiles(rid, msg); }); break;
                 case "openFolder": Guard(rid, cmd, delegate { OpenFolder(rid, msg); }); break;
+                case "viewRegion": Guard(rid, cmd, delegate { ViewRegion(rid, msg); }); break;
+                case "viewPrepare": Guard(rid, cmd, delegate { ViewPrepare(rid, msg); }); break;
+                case "saveBg": Guard(rid, cmd, delegate { SaveBg(rid, msg); }); break;
+                case "getBg": Guard(rid, cmd, delegate { GetBg(rid); }); break;
+                case "clearBg": Guard(rid, cmd, delegate { ClearBg(rid); }); break;
             }
         }
 
@@ -809,7 +833,8 @@ namespace PicVault
         /* ---------------- 缩略图 ---------------- */
         string ThumbKey(FileItem f)
         {
-            string s = f.rel + "|" + f.size + "|" + f.mtime;
+            // v2: 缩略图开始应用 EXIF Orientation，旧缓存作废
+            string s = "v2|" + f.rel + "|" + f.size + "|" + f.mtime;
             using (SHA1 sha = SHA1.Create())
             {
                 byte[] h = sha.ComputeHash(Encoding.UTF8.GetBytes(s));
@@ -846,17 +871,133 @@ namespace PicVault
             }
         }
 
+        /* 超大图片（>1 亿像素或 >60MB）走 WIC 按目标尺寸解码，避免整张解码把内存吃满 */
+        static Bitmap WicScaled(string path, int maxDim, int orientation)
+        {
+            int ow = 0, oh = 0;
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                BitmapDecoder dec = BitmapDecoder.Create(fs, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+                BitmapFrame frame = dec.Frames[0];
+                ow = frame.PixelWidth;
+                oh = frame.PixelHeight;
+            }
+            double sc = Math.Min(1.0, (double)maxDim / Math.Max(ow, oh));
+            Bitmap bmp;
+            using (FileStream fs2 = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                BitmapImage bi = new BitmapImage();
+                bi.BeginInit();
+                bi.CacheOption = BitmapCacheOption.OnLoad;
+                if (sc < 1.0)
+                {
+                    if (ow >= oh) bi.DecodePixelWidth = Math.Max(1, (int)Math.Round(ow * sc));
+                    else bi.DecodePixelHeight = Math.Max(1, (int)Math.Round(oh * sc));
+                }
+                bi.StreamSource = fs2;
+                bi.EndInit();
+                bi.Freeze();
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    BmpBitmapEncoder enc = new BmpBitmapEncoder();
+                    enc.Frames.Add(BitmapFrame.Create(bi));
+                    enc.Save(ms);
+                    ms.Position = 0;
+                    using (Bitmap tmp = new Bitmap(ms)) bmp = new Bitmap(tmp);
+                }
+            }
+            if (orientation != 1)
+            {
+                RotateFlipType rf = ToRotateFlip(orientation);
+                if (rf != RotateFlipType.RotateNoneFlipNone) bmp.RotateFlip(rf);
+            }
+            return bmp;
+        }
+
+        static Bitmap ScaleTo(Bitmap src, int maxDim)
+        {
+            int sw = src.Width, sh = src.Height;
+            double sc = Math.Min(1.0, (double)maxDim / Math.Max(sw, sh));
+            int tw = Math.Max(1, (int)Math.Round(sw * sc));
+            int th = Math.Max(1, (int)Math.Round(sh * sc));
+            Bitmap dst = new Bitmap(tw, th, PixelFormat.Format24bppRgb);
+            using (Graphics g = Graphics.FromImage(dst))
+            {
+                g.Clear(Color.White);
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.DrawImage(src, 0, 0, tw, th);
+            }
+            return dst;
+        }
+
+        /* 大图的「优化预览」：长边 2048 的 JPEG，灯箱用它代替原图 */
+        void EnsureBig(string full, int orientation, string bigPath)
+        {
+            try
+            {
+                using (Bitmap b = WicScaled(full, 2048, orientation)) SaveJpeg(b, bigPath);
+            }
+            catch { }
+        }
+
+        bool BuildThumbGdi(string full, string outPath, out int w, out int h)
+        {
+            w = 0; h = 0;
+            try
+            {
+                using (Image img = Image.FromFile(full))
+                {
+                    int ow = img.Width, oh = img.Height;
+                    int orientation = TryGetOrientation(full);
+                    bool swap = orientation >= 5 && orientation <= 8;
+                    int lw = swap ? oh : ow;
+                    int lh = swap ? ow : oh;
+                    double sc = Math.Min(1.0, 560.0 / Math.Max(lw, lh));
+                    int tw = Math.Max(1, (int)Math.Round(lw * sc));
+                    int th = Math.Max(1, (int)Math.Round(lh * sc));
+                    int pw = swap ? th : tw;
+                    int ph = swap ? tw : th;
+                    using (Bitmap bmp = new Bitmap(pw, ph, PixelFormat.Format24bppRgb))
+                    {
+                        using (Graphics g = Graphics.FromImage(bmp))
+                        {
+                            g.Clear(Color.White);
+                            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                            g.DrawImage(img, 0, 0, pw, ph);
+                        }
+                        RotateFlipType rf = ToRotateFlip(orientation);
+                        if (rf != RotateFlipType.RotateNoneFlipNone) bmp.RotateFlip(rf);
+                        SaveJpeg(bmp, outPath);
+                    }
+                    w = lw; h = lh;
+                    return true;
+                }
+            }
+            catch { return false; }
+        }
+
         void MakeOne(string srcId, string root, FileItem f)
         {
             string key = ThumbKey(f);
             string outPath = Path.Combine(thumbDir, key + ".jpg");
+            string bigPath = Path.Combine(thumbDir, key + "_big.jpg");
             string full = Path.Combine(root, f.rel.Replace('/', '\\'));
             int w = 0, h = 0;
+
+            int ow0 = 0, oh0 = 0;
+            bool hasSize = TryGetImageSize(full, out ow0, out oh0);
+            bool huge = (f.size > 60L * 1024 * 1024) || (hasSize && (long)ow0 * (long)oh0 > 100000000L);
+            int orientation = TryGetOrientation(full);
+            bool swap = orientation >= 5 && orientation <= 8;
 
             if (File.Exists(outPath))
             {
                 // 命中缓存：尺寸要取原图的，不能拿缩略图尺寸冒充
-                if (!TryGetImageSize(full, out w, out h))
+                if (!hasSize)
                 {
                     try
                     {
@@ -864,6 +1005,12 @@ namespace PicVault
                     }
                     catch { w = 0; h = 0; }
                 }
+                else
+                {
+                    w = swap ? oh0 : ow0;
+                    h = swap ? ow0 : oh0;
+                }
+                if (huge && !File.Exists(bigPath)) EnsureBig(full, orientation, bigPath);
             }
             else if (!IsGdi(full))
             {
@@ -874,32 +1021,33 @@ namespace PicVault
                 });
                 return;
             }
-            else
+            else if (huge)
             {
+                bool ok = false;
                 try
                 {
-                    using (Image img = Image.FromFile(full))
+                    using (Bitmap b2048 = WicScaled(full, 2048, orientation))
                     {
-                        int ow = img.Width, oh = img.Height;
-                        double sc = Math.Min(1.0, 560.0 / Math.Max(ow, oh));
-                        int tw = Math.Max(1, (int)Math.Round(ow * sc));
-                        int th = Math.Max(1, (int)Math.Round(oh * sc));
-                        using (Bitmap bmp = new Bitmap(tw, th, PixelFormat.Format24bppRgb))
-                        {
-                            using (Graphics g = Graphics.FromImage(bmp))
-                            {
-                                g.Clear(Color.White);
-                                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
-                                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-                                g.DrawImage(img, 0, 0, tw, th);
-                            }
-                            SaveJpeg(bmp, outPath);
-                        }
-                        w = ow; h = oh;
+                        SaveJpeg(b2048, bigPath);
+                        using (Bitmap b560 = ScaleTo(b2048, 560)) SaveJpeg(b560, outPath);
+                        w = hasSize ? (swap ? oh0 : ow0) : b2048.Width;
+                        h = hasSize ? (swap ? ow0 : oh0) : b2048.Height;
+                        ok = true;
                     }
                 }
-                catch
+                catch { }
+                if (!ok && !BuildThumbGdi(full, outPath, out w, out h))
+                {
+                    Send(new Dictionary<string, object>
+                    {
+                        { "ev", "thumb" }, { "srcId", srcId }, { "rel", f.rel }, { "url", null }, { "w", 0 }, { "h", 0 }
+                    });
+                    return;
+                }
+            }
+            else
+            {
+                if (!BuildThumbGdi(full, outPath, out w, out h))
                 {
                     Send(new Dictionary<string, object>
                     {
@@ -909,12 +1057,108 @@ namespace PicVault
                 }
             }
 
+            string previewUrl = (huge && File.Exists(bigPath)) ? ("https://cache.pv/" + key + "_big.jpg?t=" + f.mtime) : null;
             Send(new Dictionary<string, object>
             {
                 { "ev", "thumb" }, { "srcId", srcId }, { "rel", f.rel },
                 { "url", "https://cache.pv/" + key + ".jpg?t=" + f.mtime },
-                { "w", w }, { "h", h }
+                { "w", w }, { "h", h },
+                { "preview", previewUrl },
+                { "huge", huge }
             });
+        }
+
+        /* ---------------- EXIF Orientation ---------------- */
+        static int U16(byte[] b, int o, bool le)
+        {
+            return le ? (b[o] | (b[o + 1] << 8)) : ((b[o] << 8) | b[o + 1]);
+        }
+        static int U32(byte[] b, int o, bool le)
+        {
+            return le ? (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24))
+                      : ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]);
+        }
+
+        /* 从 JPEG 的 APP1(EXIF) 里读 Orientation(0x0112)，不需要解码像素；读不到返回 1 */
+        static int TryGetOrientation(string path)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    if (fs.ReadByte() != 0xFF || fs.ReadByte() != 0xD8) return 1;
+                    while (true)
+                    {
+                        int b0 = fs.ReadByte();
+                        if (b0 < 0) break;
+                        if (b0 != 0xFF) continue;
+                        int b1 = fs.ReadByte();
+                        while (b1 == 0xFF) b1 = fs.ReadByte();
+                        if (b1 < 0) break;
+                        if (b1 == 0xD9 || b1 == 0xDA) break;
+                        if (b1 == 0x01 || (b1 >= 0xD0 && b1 <= 0xD7)) continue;
+                        int len = (fs.ReadByte() << 8) | fs.ReadByte();
+                        if (len < 2) break;
+                        if (b1 == 0xE1)
+                        {
+                            byte[] seg = new byte[len - 2];
+                            int read = 0;
+                            while (read < seg.Length)
+                            {
+                                int r = fs.Read(seg, read, seg.Length - read);
+                                if (r <= 0) break;
+                                read += r;
+                            }
+                            if (read >= 14 && seg[0] == 'E' && seg[1] == 'x' && seg[2] == 'i' && seg[3] == 'f' && seg[4] == 0 && seg[5] == 0)
+                            {
+                                int o = ParseExifOrientation(seg, 6);
+                                if (o >= 1 && o <= 8) return o;
+                            }
+                        }
+                        else
+                        {
+                            long next = fs.Position + (len - 2);
+                            if (next <= fs.Length) fs.Position = next;
+                            else break;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return 1;
+        }
+
+        static int ParseExifOrientation(byte[] seg, int start)
+        {
+            if (seg.Length < start + 8) return 0;
+            bool le = seg[start] == 0x49 && seg[start + 1] == 0x49;
+            bool be = seg[start] == 0x4D && seg[start + 1] == 0x4D;
+            if (!le && !be) return 0;
+            int ifd = start + U32(seg, start + 4, le);
+            if (ifd < 0 || ifd + 2 > seg.Length) return 0;
+            int cnt = U16(seg, ifd, le);
+            for (int i = 0; i < cnt; i++)
+            {
+                int e = ifd + 2 + i * 12;
+                if (e + 12 > seg.Length) break;
+                if (U16(seg, e, le) == 0x0112) return U16(seg, e + 8, le);
+            }
+            return 0;
+        }
+
+        static RotateFlipType ToRotateFlip(int o)
+        {
+            switch (o)
+            {
+                case 2: return RotateFlipType.RotateNoneFlipX;
+                case 3: return RotateFlipType.Rotate180FlipNone;
+                case 4: return RotateFlipType.RotateNoneFlipY;
+                case 5: return RotateFlipType.Rotate90FlipX;
+                case 6: return RotateFlipType.Rotate90FlipNone;
+                case 7: return RotateFlipType.Rotate270FlipX;
+                case 8: return RotateFlipType.Rotate270FlipNone;
+                default: return RotateFlipType.RotateNoneFlipNone;
+            }
         }
 
         /* 只读文件头拿原始分辨率（PNG / JPEG / GIF / BMP），不解码像素，几十微秒级 */
@@ -1278,6 +1522,288 @@ namespace PicVault
             }
             catch { }
             Reply(rid, new Dictionary<string, object> { { "ok", ok } });
+        }
+
+        /* ---------------- 灯箱高清视口区域：只解码屏幕上显示的那一块 ---------------- */
+        void ViewRegion(string rid, Dictionary<string, object> msg)
+        {
+            string srcId = Convert.ToString(Get(msg, "srcId"));
+            string rel = Convert.ToString(Get(msg, "rel"));
+            string full = FullOf(srcId, rel);
+            int x = (int)Math.Round(ToDouble(Get(msg, "x")));
+            int y = (int)Math.Round(ToDouble(Get(msg, "y")));
+            int w = (int)Math.Round(ToDouble(Get(msg, "w")));
+            int h = (int)Math.Round(ToDouble(Get(msg, "h")));
+            int tw = (int)Math.Round(ToDouble(Get(msg, "tw")));
+            int th = (int)Math.Round(ToDouble(Get(msg, "th")));
+            if (full == null || !File.Exists(full) || w < 1 || h < 1 || tw < 1 || th < 1)
+            {
+                Reply(rid, new Dictionary<string, object> { { "ok", false } });
+                return;
+            }
+            tw = Math.Max(1, Math.Min(4096, tw));
+            th = Math.Max(1, Math.Min(4096, th));
+            string srid = rid;
+            string sfull = full;
+            string srel = rel;
+            string srcIdCopy = srcId;
+            int sx = x, sy = y, sw = w, sh = h, stw = tw, sth = th;
+            Task.Run(delegate
+            {
+                try
+                {
+                    string outPath = null;
+                    lock (viewLock)
+                    {
+                        long tick = 0;
+                        try { tick = File.GetLastWriteTimeUtc(sfull).Ticks; } catch { }
+                        string hashInput = srel + "|" + sx + "|" + sy + "|" + sw + "|" + sh + "|" + stw + "|" + sth + "|" + tick;
+                        string key;
+                        using (SHA1 sha = SHA1.Create())
+                        {
+                            byte[] hb = sha.ComputeHash(Encoding.UTF8.GetBytes(hashInput));
+                            StringBuilder sbk = new StringBuilder();
+                            for (int i = 0; i < 10; i++) sbk.Append(hb[i].ToString("x2"));
+                            key = sbk.ToString();
+                        }
+                        string path = Path.Combine(viewDir, key + ".jpg");
+                        if (!File.Exists(path))
+                        {
+                            if (!BuildRegion(sfull, sx, sy, sw, sh, stw, sth, path))
+                            {
+                                Reply(srid, new Dictionary<string, object> { { "ok", false } });
+                                return;
+                            }
+                        }
+                        outPath = path;
+                    }
+                    string url = "https://view.pv/" + Path.GetFileName(outPath);
+                    Reply(srid, new Dictionary<string, object>
+                    {
+                        { "ok", true }, { "url", url },
+                        { "x", sx }, { "y", sy }, { "w", sw }, { "h", sh }
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Reply(srid, new Dictionary<string, object> { { "ok", false }, { "firstErr", ex.Message } });
+                }
+            });
+        }
+
+        static double ToDouble(object o)
+        {
+            if (o == null) return 0;
+            try { return Convert.ToDouble(o, System.Globalization.CultureInfo.InvariantCulture); }
+            catch { return 0; }
+        }
+
+        /* 用 WIC 只解码 (x,y,w,h) 这块逻辑区域并缩放到 tw×th，输出 JPEG */
+        /* 主图缓存：超大图只解码一次（长边 8192 的“主图”），之后所有区域都从内存里裁，秒回 */
+        BitmapSource EnsureMaster(string full, int orientation, out int lw, out int lh)
+        {
+            lw = 0; lh = 0;
+            long tick = 0;
+            try { tick = File.GetLastWriteTimeUtc(full).Ticks; } catch { }
+            string key = full + "|" + tick + "|" + orientation;
+            if (viewMaster != null && viewMasterKey == key)
+            {
+                lw = viewMaster.PixelWidth; lh = viewMaster.PixelHeight;
+                return viewMaster;
+            }
+            int pw = 0, ph = 0;
+            using (FileStream fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                BitmapDecoder dec = BitmapDecoder.Create(fs, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+                BitmapFrame fr = dec.Frames[0];
+                pw = fr.PixelWidth; ph = fr.PixelHeight;
+            }
+            const int MAXLONG = 8192;
+            BitmapSource bi;
+            using (FileStream fs2 = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                BitmapImage im = new BitmapImage();
+                im.BeginInit();
+                im.CacheOption = BitmapCacheOption.OnLoad;
+                int longSide = Math.Max(pw, ph);
+                if (longSide > MAXLONG)
+                {
+                    double sc = (double)MAXLONG / longSide;
+                    if (pw >= ph) im.DecodePixelWidth = Math.Max(1, (int)Math.Round(pw * sc));
+                    else im.DecodePixelHeight = Math.Max(1, (int)Math.Round(ph * sc));
+                }
+                im.StreamSource = fs2;
+                im.EndInit();
+                im.Freeze();
+                bi = im;
+            }
+            BitmapSource res = bi;
+            System.Windows.Media.Transform tf = OrientationTransform(orientation, bi.PixelWidth, bi.PixelHeight);
+            if (tf != null)
+            {
+                TransformedBitmap tb = new TransformedBitmap(bi, tf);
+                tb.Freeze();
+                res = tb;
+            }
+            viewMaster = res;
+            viewMasterKey = key;
+            lw = res.PixelWidth; lh = res.PixelHeight;
+            return res;
+        }
+
+        bool BuildRegion(string full, int x, int y, int w, int h, int tw, int th, string outPath)
+        {
+            try
+            {
+                int orientation = TryGetOrientation(full);
+                int mw, mh;
+                BitmapSource master = EnsureMaster(full, orientation, out mw, out mh);
+
+                int ow0, oh0;
+                int lw0 = mw, lh0 = mh;
+                if (TryGetImageSize(full, out ow0, out oh0) && ow0 > 0 && oh0 > 0)
+                {
+                    bool swap = orientation >= 5 && orientation <= 8;
+                    lw0 = swap ? oh0 : ow0;
+                    lh0 = swap ? ow0 : oh0;
+                }
+
+                double fx = (double)mw / Math.Max(1, lw0), fy = (double)mh / Math.Max(1, lh0);
+                int mx = (int)Math.Floor(x * fx), my = (int)Math.Floor(y * fy);
+                int mx2 = (int)Math.Ceiling((x + w) * fx), my2 = (int)Math.Ceiling((y + h) * fy);
+                mx = Math.Max(0, Math.Min(mx, mw - 1));
+                my = Math.Max(0, Math.Min(my, mh - 1));
+                int cw = Math.Max(1, Math.Min(mx2 - mx, mw - mx));
+                int ch = Math.Max(1, Math.Min(my2 - my, mh - my));
+
+                CroppedBitmap crop = new CroppedBitmap(master, new System.Windows.Int32Rect(mx, my, cw, ch));
+                TransformedBitmap scaled = new TransformedBitmap(crop, new System.Windows.Media.ScaleTransform((double)tw / cw, (double)th / ch));
+                JpegBitmapEncoder enc = new JpegBitmapEncoder();
+                enc.QualityLevel = 84;
+                enc.Frames.Add(BitmapFrame.Create(scaled));
+                using (FileStream fo = File.Create(outPath)) enc.Save(fo);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        /* 预先把主图解码好（点「查看原图」时调用），之后放大/拖动就快了 */
+        void ViewPrepare(string rid, Dictionary<string, object> msg)
+        {
+            string srcId = Convert.ToString(Get(msg, "srcId"));
+            string rel = Convert.ToString(Get(msg, "rel"));
+            string full = FullOf(srcId, rel);
+            if (full == null || !File.Exists(full))
+            {
+                Reply(rid, new Dictionary<string, object> { { "ok", false } });
+                return;
+            }
+            string srid = rid;
+            string sfull = full;
+            Task.Run(delegate
+            {
+                try
+                {
+                    int o = TryGetOrientation(sfull);
+                    lock (viewLock)
+                    {
+                        int lw, lh;
+                        EnsureMaster(sfull, o, out lw, out lh);
+                    }
+                    Reply(srid, new Dictionary<string, object> { { "ok", true } });
+                }
+                catch (Exception ex)
+                {
+                    Reply(srid, new Dictionary<string, object> { { "ok", false }, { "firstErr", ex.Message } });
+                }
+            });
+        }
+
+        /* ---------------- 背景图持久化 ---------------- */
+        void SaveBg(string rid, Dictionary<string, object> msg)
+        {
+            try
+            {
+                string data = Convert.ToString(Get(msg, "data"));
+                string ext = Convert.ToString(Get(msg, "ext"));
+                if (string.IsNullOrEmpty(data)) { Reply(rid, new Dictionary<string, object> { { "ok", false } }); return; }
+                ext = (ext ?? "jpg").ToLowerInvariant();
+                ext = System.Text.RegularExpressions.Regex.Replace(ext, "[^a-z0-9]", "");
+                if (ext.Length > 5) ext = ext.Substring(0, 5);
+                if (ext.Length == 0) ext = "jpg";
+                byte[] bytes = Convert.FromBase64String(data);
+                string name = "bg_" + DateTime.UtcNow.Ticks + "." + ext;
+                try { if (!Directory.Exists(bgDir)) Directory.CreateDirectory(bgDir); } catch { }
+                foreach (FileInfo f in new DirectoryInfo(bgDir).GetFiles("bg_*"))
+                {
+                    try { f.Delete(); } catch { }
+                }
+                File.WriteAllBytes(Path.Combine(bgDir, name), bytes);
+                Reply(rid, new Dictionary<string, object> { { "ok", true }, { "url", "https://bg.pv/" + name + "?t=" + DateTime.UtcNow.Ticks } });
+            }
+            catch (Exception ex)
+            {
+                Reply(rid, new Dictionary<string, object> { { "ok", false }, { "firstErr", ex.Message } });
+            }
+        }
+
+        void GetBg(string rid)
+        {
+            try
+            {
+                FileInfo best = null;
+                if (Directory.Exists(bgDir))
+                {
+                    foreach (FileInfo f in new DirectoryInfo(bgDir).GetFiles("bg_*"))
+                        if (best == null || f.LastWriteTimeUtc > best.LastWriteTimeUtc) best = f;
+                }
+                if (best == null) { Reply(rid, new Dictionary<string, object> { { "ok", false } }); return; }
+                string ext = best.Extension.TrimStart('.').ToLowerInvariant();
+                string mime = ext == "png" ? "image/png" : ext == "webp" ? "image/webp" : ext == "gif" ? "image/gif" : ext == "bmp" ? "image/bmp" : "image/jpeg";
+                byte[] bytes = File.ReadAllBytes(best.FullName);
+                Reply(rid, new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "data", "data:" + mime + ";base64," + Convert.ToBase64String(bytes) },
+                    { "name", best.Name }
+                });
+            }
+            catch (Exception ex)
+            {
+                Reply(rid, new Dictionary<string, object> { { "ok", false }, { "firstErr", ex.Message } });
+            }
+        }
+
+        void ClearBg(string rid)
+        {
+            try
+            {
+                if (Directory.Exists(bgDir))
+                {
+                    foreach (FileInfo f in new DirectoryInfo(bgDir).GetFiles("bg_*"))
+                    {
+                        try { f.Delete(); } catch { }
+                    }
+                }
+            }
+            catch { }
+            Reply(rid, new Dictionary<string, object> { { "ok", true } });
+        }
+
+        /* 把物理像素坐标映射到逻辑方向坐标（与 ToRotateFlip 的 EXIF 映射一致） */
+        static System.Windows.Media.Transform OrientationTransform(int orientation, int pw, int ph)
+        {
+            switch (orientation)
+            {
+                case 2: return new System.Windows.Media.MatrixTransform(new System.Windows.Media.Matrix(-1, 0, 0, 1, pw - 1, 0));
+                case 3: return new System.Windows.Media.MatrixTransform(new System.Windows.Media.Matrix(-1, 0, 0, -1, pw - 1, ph - 1));
+                case 4: return new System.Windows.Media.MatrixTransform(new System.Windows.Media.Matrix(1, 0, 0, -1, 0, ph - 1));
+                case 5: return new System.Windows.Media.MatrixTransform(new System.Windows.Media.Matrix(0, 1, 1, 0, 0, 0));
+                case 6: return new System.Windows.Media.MatrixTransform(new System.Windows.Media.Matrix(0, 1, -1, 0, ph - 1, 0));
+                case 7: return new System.Windows.Media.MatrixTransform(new System.Windows.Media.Matrix(0, -1, -1, 0, ph - 1, pw - 1));
+                case 8: return new System.Windows.Media.MatrixTransform(new System.Windows.Media.Matrix(0, -1, 1, 0, 0, pw - 1));
+                default: return null;
+            }
         }
 
         void SaveUi(Dictionary<string, object> msg)

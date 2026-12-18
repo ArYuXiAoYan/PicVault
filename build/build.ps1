@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 <#
   PicVault 构建脚本
   用法： powershell -ExecutionPolicy Bypass -File build\build.ps1 [-Version 1.0.0]
@@ -7,7 +7,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.1.0",
+    [string]$Version = "1.1.2",
     [switch]$SkipZip
 )
 
@@ -70,6 +70,9 @@ $csArgs = @(
     '/r:System.Windows.Forms.dll'
     '/r:System.Drawing.dll'
     '/r:System.Web.Extensions.dll'
+    '/r:System.Xaml.dll'
+    '/r:PresentationCore.dll'
+    '/r:WindowsBase.dll'
     "/r:$vendor\Microsoft.Web.WebView2.Core.dll"
     "/r:$vendor\Microsoft.Web.WebView2.WinForms.dll"
     "$repo\src\PicVaultNative.cs"
