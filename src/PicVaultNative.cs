@@ -185,7 +185,8 @@ namespace PicVault
             for (int i = 0; i < st.sources.Count; i++)
             {
                 SourceState s = st.sources[i];
-                string host = "src" + i + ".pv";
+                // 用源 id 生成稳定主机名：删除/添加图源后不会因为下标变化让已发出去的图片 URL 失效
+                string host = "src" + s.id + ".pv";
                 hostOf[s.id] = host;
                 srcPath[s.id] = s.path;
                 try
@@ -196,23 +197,68 @@ namespace PicVault
             }
         }
 
+        /* 结束占着 PicVault 的 WebView2 用户数据目录的残留 msedgewebview2 进程（异常退出/休眠后） */
+        static void KillStaleWebView()
+        {
+            try
+            {
+                string marker = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PicVault", "webview");
+                System.Diagnostics.Process[] procs = System.Diagnostics.Process.GetProcessesByName("msedgewebview2");
+                foreach (System.Diagnostics.Process p in procs)
+                {
+                    try
+                    {
+                        string cl = null;
+                        using (System.Management.ManagementObject mo = new System.Management.ManagementObject("Win32_Process.Handle='" + p.Id + "'"))
+                        {
+                            cl = Convert.ToString(mo["CommandLine"]);
+                        }
+                        if (cl != null && cl.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            try { p.Kill(); } catch { }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
         async void OnLoaded(object sender, EventArgs e)
         {
             InitPaths();
             LoadState();
+            bool wvOk = false;
             try
             {
                 CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(
                     null, Path.Combine(dataDir, "webview"));
                 await web.EnsureCoreWebView2Async(env);
+                wvOk = true;
             }
-            catch (Exception ex)
+            catch { wvOk = false; }
+            if (!wvOk)
             {
-                MessageBox.Show(this,
-                    "WebView2 初始化失败：\n" + ex.Message + "\n\n请确认系统已安装 Microsoft Edge WebView2 Runtime。",
-                    "PicVault", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                Close();
-                return;
+                // 0x8007139F（组或资源的状态不正确）：常见于上一个实例异常退出/休眠恢复后
+                // WebView2 进程仍占着用户数据目录，或同一目录被另一个实例使用。清理残留进程后重试一次。
+                try { KillStaleWebView(); } catch { }
+                try { await Task.Delay(1500); } catch { }
+                try
+                {
+                    CoreWebView2Environment env2 = await CoreWebView2Environment.CreateAsync(
+                        null, Path.Combine(dataDir, "webview"));
+                    await web.EnsureCoreWebView2Async(env2);
+                    wvOk = true;
+                }
+                catch (Exception ex2)
+                {
+                    MessageBox.Show(this,
+                        "WebView2 初始化失败：\n" + ex2.Message +
+                        "\n\n请确认系统已安装 Microsoft Edge WebView2 Runtime，\n并且没有其他 PicVault 窗口在运行。",
+                        "PicVault", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    Close();
+                    return;
+                }
             }
 
             core = web.CoreWebView2;
@@ -360,6 +406,16 @@ namespace PicVault
         {
             st.sources.RemoveAll(delegate (SourceState x) { return x.id == srcId; });
             SaveState();
+            try
+            {
+                string oldHost;
+                if (hostOf.TryGetValue(srcId, out oldHost) && core != null)
+                {
+                    System.Reflection.MethodInfo mi = core.GetType().GetMethod("ClearVirtualHostNameToFolderMapping");
+                    if (mi != null) mi.Invoke(core, new object[] { oldHost });
+                }
+            }
+            catch { }
             hostOf.Remove(srcId);
             srcPath.Remove(srcId);
             fileCache.Remove(srcId);
@@ -1850,12 +1906,44 @@ namespace PicVault
 
     static class Program
     {
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+
         [STAThread]
         static void Main()
         {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm());
+            bool created;
+            using (Mutex mutex = new Mutex(true, "Local\\PicVault_SingleInstance_v1", out created))
+            {
+                if (!created)
+                {
+                    // 已经有一个 PicVault 在跑：同一 WebView2 用户数据目录不能被两个进程同时初始化
+                    // （第二个实例会报 0x8007139F），直接把已有窗口激活到前台。
+                    try
+                    {
+                        foreach (System.Diagnostics.Process p in System.Diagnostics.Process.GetProcessesByName("PicVault"))
+                        {
+                            try
+                            {
+                                IntPtr h = p.MainWindowHandle;
+                                if (h != IntPtr.Zero)
+                                {
+                                    if (IsIconic(h)) ShowWindow(h, 9);
+                                    SetForegroundWindow(h);
+                                    break;
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                    return;
+                }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new MainForm());
+            }
         }
     }
 }

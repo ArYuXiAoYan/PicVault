@@ -23,7 +23,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Token,
     [string]$Repo = "ArYuXiAoYan/PicVault",
     [string]$Branch = "main",
-    [string]$Version = "1.1.2",
+    [string]$Version = "1.2.0",
     [switch]$Private,
     [switch]$CreateRelease
 )

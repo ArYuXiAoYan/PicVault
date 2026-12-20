@@ -1600,8 +1600,8 @@ function nvScanBegin(d) {
   if (s) { s.items = []; s._verifyPending = false; }
   nvScanMap.delete(d.srcId);
   nvScanDoneSet.delete(d.srcId);
+  nvThumbQueue.forEach(function (it) { if (it && !it.thumb) it.thumbState = 0; });
   nvThumbQueue.length = 0;
-  nvThumbInFlight = 0;
   nvLastAct = Date.now();
   rebuildItems();
   refresh(false);
@@ -1661,14 +1661,15 @@ function nvThumb(d) {
       if (nvThumbDone >= nvThumbTotal) nvPanelEnd();
     }
   }
-  // 灯箱正开着这张、且还在等图 → 用刚到的缩略图垫上
+  // 灯箱正开着这张、且还在等图 → 用刚到的缩略图垫上（不能盖掉已经在加载的原图）
   if (first && lbIdx >= 0 && state.list[lbIdx] === it) {
-    const z = $('#lbZoom');
-    if (z && z.textContent !== '100%' && (!lbImg.src || lbImg.naturalWidth === 0)) {
-      lbImg.src = it.thumb;
-    }
+    const cur = state.list[lbIdx];
+    const fullNow = cur.preview || fullUrl(cur);
+    if (lbImg.src !== fullNow) lbImg.src = it.thumb;
   }
-  if (it._idx != null) buildPending(it._idx, it);
+  // 用当前列表索引来建卡片，避免切换文件夹后 it._idx 已经过期
+  const bi = listIndex.get(it.id);
+  if (bi != null) buildPending(bi, it);
 }
 
 let nvPaths = { cache: '', data: '' };
@@ -1703,7 +1704,7 @@ function nvOnMessage(d) {
       // 让宿主重新扫描一遍，缩略图会重新生成并推送
       state.sources.forEach(s => {
         if (s.kind !== 'native') return;
-        s.items.forEach(it => { it.thumb = null; it.thumbState = 0; it.preview = null; });
+        s.items.forEach(it => { it.thumb = null; it.thumbState = 0; it.preview = null; it._thumbAt = 0; it._tries = 0; });
         s.items = [];
         nvSend('scan', { srcId: s.id });
       });
@@ -2676,7 +2677,8 @@ async function clearThumbCache() {
   await idbClear('thumbs');
   // 已加载的缩略图也一并释放，标记为待重新生成
   state.items.forEach(it => {
-    if (it.thumb) { try { URL.revokeObjectURL(it.thumb); } catch (_) { } it.thumb = null; it.thumbState = 0; }
+    if (it.thumb) { try { URL.revokeObjectURL(it.thumb); } catch (_) { } it.thumb = null; }
+    it.thumbState = 0; it._thumbAt = 0; it._tries = 0;
   });
   thumbQueue.length = 0;
   updateCacheStat();
@@ -2693,6 +2695,7 @@ let thumbRunning = 0;
 function enqueueThumb(item) {
   if (!item || item.thumb || item.thumbState !== 0) return;
   item.thumbState = 1;
+  item._thumbAt = Date.now();
   if (NATIVE) {                 // 按需：前端请求哪张，宿主生成哪张
     nvThumbQueue.push(item);
     pumpNvThumb();
@@ -2871,7 +2874,12 @@ function buildList() {
     return (a.mtime - b.mtime) * dir;
   });
   state.list = arr;
+  listIndex.clear();
+  for (let k = 0; k < arr.length; k++) listIndex.set(arr[k].id, k);
 }
+
+/* 当前列表的 id → 下标（缩略图回调用来定位，避免 _idx 过期） */
+const listIndex = new Map();
 
 /* ---------------- 渲染 ---------------- */
 const grid = $('#imgarray');
@@ -2999,6 +3007,28 @@ function requestMore() {
   if (!queued && insertPos >= list.length) progressDone();
   queueSbar();
 }
+
+/* 看门狗：某张缩略图请求丢了（超时/被清队列）时，别让严格顺序的渲染管线永远卡在 insertPos */
+function thumbWatchdog() {
+  const list = state.list;
+  if (!list.length || insertPos >= list.length) return;
+  const it = list[insertPos];
+  if (!it) return;
+  if (it.thumb) { buildPending(insertPos, it); return; }
+  const age = Date.now() - (it._thumbAt || 0);
+  if (it.thumbState === 1 && age < 20000) return;      // 还在正常排队/在途
+  if (it.thumbState === 2 && age < 60000) return;      // 浏览器端解码中
+  if (it.thumbState === 4) { buildPending(insertPos, it); return; }   // 已判定失败：占位放行
+  it._tries = (it._tries || 0) + 1;
+  if (it._tries > 4) {                                  // 重试 4 次还拿不到就不再堵着后面
+    it.thumbState = 4;
+    buildPending(insertPos, it);
+    return;
+  }
+  it.thumbState = 0;
+  enqueueThumb(it);
+}
+setInterval(thumbWatchdog, 1500);
 
 function refresh(resetScroll) {
   buildList();
@@ -4831,7 +4861,7 @@ function openLightbox(idx) {
   lbImg.style.transform = 'translate(0,0) scale(1)';
   lbImg.onload = () => {
     if (token !== lbSeq) return;
-    if (!hasThumb || lbImg.src === full) {   // 这张就是原图时才算加载完成
+    if (lbImg.src === full) {                // 只有原图真的到了才算加载完成
       clearTimeout(lbTimer);
       $('#lbZoom').textContent = '100%';
     }
@@ -4843,7 +4873,7 @@ function openLightbox(idx) {
     lbImg.src = hasThumb ? it.thumb : BLANK;
     toast('打不开…坏掉了吗？人家有点心疼：' + it.name);
   };
-  lbImg.src = hasThumb ? it.thumb : full;
+  lbImg.src = hasThumb ? it.thumb : BLANK;
 
   $('#lbName').textContent = it.name;
   const dimTxt = (it.w && it.h) ? ('  ·  ' + it.w + '×' + it.h) : '';
@@ -4858,8 +4888,7 @@ function openLightbox(idx) {
   lb.classList.add('on');
   requestAnimationFrame(() => lb.classList.add('vis'));
 
-  if (!hasThumb) return;                   // 原图正由 lbImg 自己加载，onload 会收尾
-
+  // 原图一律用独立的 probe 加载（缩略图只做占位），避免缩略图晚到把正在加载的原图顶掉
   if (lbProbe) { lbProbe.onload = null; lbProbe.onerror = null; }
   clearTimeout(lbTimer);
   const probe = new Image();
@@ -4868,12 +4897,13 @@ function openLightbox(idx) {
     if (token !== lbSeq) return;
     clearTimeout(lbTimer);
     lbImg.src = full;
-    $('#lbZoom').textContent = '100%';
+    if (lbImg.complete && lbImg.naturalWidth > 0) $('#lbZoom').textContent = '100%';
   };
   probe.onerror = () => {
     if (token !== lbSeq) return;
     clearTimeout(lbTimer);
     $('#lbZoom').textContent = '原图加载失败';
+    lbImg.src = hasThumb ? it.thumb : BLANK;
     toast('原图没了…只剩影子，人家先留着：' + it.name);
   };
   probe.src = full;

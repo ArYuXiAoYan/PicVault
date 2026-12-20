@@ -7,7 +7,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.1.2",
+    [string]$Version = "1.2.0",
     [switch]$SkipZip
 )
 
@@ -70,6 +70,7 @@ $csArgs = @(
     '/r:System.Windows.Forms.dll'
     '/r:System.Drawing.dll'
     '/r:System.Web.Extensions.dll'
+    '/r:System.Management.dll'
     '/r:System.Xaml.dll'
     '/r:PresentationCore.dll'
     '/r:WindowsBase.dll'
