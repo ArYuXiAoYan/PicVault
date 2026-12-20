@@ -198,6 +198,7 @@ body.pinned .pin-btn svg{transform:rotate(0deg)}
 .submenu li:active{background:var(--accent-soft)}
 
 /* ---------- 目录树 ---------- */
+#folderMenu{overflow-y:auto;height:384px}   /* 固定 8 个菜单条目高度（42+6=48 ×8），不足也保持，超出滚动 */
 .submenu li.tn{
   min-height:31px;padding:0 8px;gap:5px;
   border-radius:9px;font-size:13px;font-weight:500;color:var(--ink);
@@ -315,6 +316,19 @@ body.pinned .pin-btn svg{transform:rotate(0deg)}
   font-variant-numeric:tabular-nums;
 }
 .src-list{list-style:none;margin:2px 10px 8px}
+/* 图源抽屉：和「按文件夹」同款可展开/收起，展开高度固定 192px */
+.drawer-head{
+  min-height:42px;padding:0 16px;margin:3px 10px;
+  display:flex;align-items:center;border-radius:12px;
+  font-weight:500;font-size:14px;color:var(--ink);
+  cursor:pointer;user-select:none;transition:background .15s;
+}
+.drawer-head:hover{background:var(--ui-hover)}
+.drawer-title{display:flex;align-items:center}
+.drawer-head .arrow{margin-left:auto}
+.drawer-head.open .arrow{transform:rotate(90deg)}
+#srcList{max-height:0;opacity:0;overflow-y:auto;transition:max-height .3s ease,opacity .3s ease}
+#srcList.open{opacity:1}
 .src-item{
   display:flex;align-items:center;gap:9px;
   padding:8px 8px 8px 12px;margin:3px 0;
@@ -363,7 +377,7 @@ body.pinned .pin-btn svg{transform:rotate(0deg)}
   opacity:0;transition:opacity .2s;pointer-events:none;
   display:flex;align-items:center;justify-content:center;
 }
-body.pinned .resizer{opacity:1;pointer-events:auto}
+body.pinned.side-open .resizer{opacity:1;pointer-events:auto}
 .resizer::before{
   content:"";width:2px;height:100%;border-radius:3px;
   background:rgba(17,24,39,.045);transition:background .2s;
@@ -800,6 +814,8 @@ body.resizing .sidebar,body.resizing .main{transition:none !important}
 
 /* ============ 多选：卡片复选框 & 选中红框 ============ */
 #imgarray, #imgarray *{ -webkit-user-select:none; user-select:none; }
+#imgarray .gi img{ -webkit-user-drag:none; }
+#lbImg{ -webkit-user-drag:none; }
 #imgarray ::selection{ background:transparent; }
 .gi .cb{
   position:absolute;top:7px;right:7px;width:22px;height:22px;border-radius:50%;
@@ -1122,7 +1138,10 @@ body.glass .switch{background:rgba(120,130,150,.45)}
     <ul class="submenu" id="folderMenu"></ul>
   </ul>
 
-  <div class="nav-title">图源 <span class="src-count" id="srcCount">0</span></div>
+  <div class="drawer-head" id="srcParent">
+    <span class="drawer-title">图源 <span class="src-count" id="srcCount">0</span></span>
+    <span class="arrow">▶</span>
+  </div>
   <ul class="src-list" id="srcList">
     <li class="src-empty" id="srcEmpty">图源列表为空，请先添加文件夹</li>
   </ul>
@@ -1829,31 +1848,54 @@ function syncBulkBar() {
 window.addEventListener('resize', () => { if (bulkVisible) { const b = $('#bulkBar'); if (b) b.style.left = bulkX() + 'px'; } });
 
 /* ---------------- 删除二次确认气泡 ---------------- */
-/* 锚点：某个元素 → 几何中心点（让确认气泡的倒三角指向它正中央） */
+/* 锚点：某个元素 → 它在当前视口里"看得见的那一段"的中央（超长图不会跑到屏幕外） */
 function centerAnchor(el) {
   if (!el || !el.getBoundingClientRect) return null;
   const r = el.getBoundingClientRect();
-  return { left: r.left + r.width / 2, top: r.top + r.height / 2, width: 0, height: 0 };
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const l = Math.max(0, Math.min(vw, r.left)), rr = Math.max(0, Math.min(vw, r.right));
+  const t = Math.max(0, Math.min(vh, r.top)), b = Math.max(0, Math.min(vh, r.bottom));
+  let cx, cy;
+  if (rr > l && b > t) { cx = (l + rr) / 2; cy = (t + b) / 2; }        // 元素可见部分的中心
+  else { cx = Math.max(8, Math.min(vw - 8, r.left + r.width / 2)); cy = Math.max(8, Math.min(vh - 8, r.top + r.height / 2)); }
+  return { left: cx, top: cy, width: 0, height: 0 };
 }
-function showConfirm(anchor, text, onOk) {  const pop = $('#confirmPop');
+function showConfirm(anchor, text, onOk) {
+  const pop = $('#confirmPop');
   const t = $('#confirmText');
   if (!pop) return;
   if (t) t.textContent = text;
   pop.classList.add('on');
-  const r = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect()
-    : (anchor || { left: window.innerWidth / 2, top: window.innerHeight / 2, width: 0, height: 0 });
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const pad = 8;
+  const isEl = !!(anchor && anchor.getBoundingClientRect);
+  const r = isEl ? anchor.getBoundingClientRect()
+    : (anchor || { left: vw / 2, top: vh / 2, width: 0, height: 0 });
+  let cx, cy;
+  if (isEl) {
+    // 元素锚点：取在视口内可见部分的中心
+    const l = Math.max(0, Math.min(vw, r.left)), rr = Math.max(0, Math.min(vw, r.right));
+    const tt = Math.max(0, Math.min(vh, r.top)), bb = Math.max(0, Math.min(vh, r.bottom));
+    if (rr > l && bb > tt) { cx = (l + rr) / 2; cy = (tt + bb) / 2; }
+    else { cx = r.left + r.width / 2; cy = r.top + r.height / 2; }
+  } else { cx = r.left + (r.width || 0) / 2; cy = r.top + (r.height || 0) / 2; }
+  cx = Math.max(pad, Math.min(vw - pad, cx));
+  cy = Math.max(pad, Math.min(vh - pad, cy));
   const pw = pop.offsetWidth || 296;
   const ph = pop.offsetHeight || 96;
-  let left = r.left + r.width / 2 - pw / 2;
-  left = Math.max(8, Math.min(window.innerWidth - pw - 8, left));
-  let top = r.top - ph - 10;
+  let left = cx - pw / 2;
+  left = Math.max(pad, Math.min(vw - pw - pad, left));
+  let top = cy - ph - 10;
   let arrow = 'bottom';
-  if (top < 8) { top = r.bottom + 10; arrow = 'top'; }
+  if (top < pad) { top = cy + 10; arrow = 'top'; }
+  // 弹窗整体不能超出视口
+  if (top + ph > vh - pad) top = vh - ph - pad;
+  if (top < pad) top = pad;
   pop.style.left = left + 'px';
   pop.style.top = top + 'px';
   pop.classList.toggle('arrow-top', arrow === 'top');
   // 倒三角始终对准锚点中心（水平居中在气泡内的实际位置）
-  let ax = r.left + r.width / 2 - left;
+  let ax = cx - left;
   ax = Math.max(16, Math.min(pw - 16, ax));
   pop.style.setProperty('--arrowx', ax + 'px');
   confirmCtx = { onOk };
@@ -2265,6 +2307,13 @@ window.addEventListener('keydown', e => {
   if (!isPinnedMode() && sidebar.classList.contains('active')) setSidebar(false);
 });
 
+/* 文件夹树固定高度 = 8 个菜单条目（42px + 上下各 3px 外边距 = 48px）；内容更少也保持同样高度，更多可滚动 */
+const FOLDER_MENU_H = 8 * 48;
+function subMaxH(el) {
+  if (el && el.id === 'folderMenu') return FOLDER_MENU_H + 'px';
+  return (el ? el.scrollHeight : 0) + 'px';
+}
+
 /* 二级菜单（只能展开一个） */
 $$('.menu-parent').forEach(p => {
   const sub = p.nextElementSibling;
@@ -2283,7 +2332,7 @@ $$('.menu-parent').forEach(p => {
       renderFolderTree();
     }
     sub.classList.add('open'); p.classList.add('open', 'focus');
-    sub.style.maxHeight = sub.scrollHeight + 'px';
+    sub.style.maxHeight = subMaxH(sub);
   };
 });
 
@@ -2296,7 +2345,7 @@ function setActiveView(el) {
   const sub = el.closest('.submenu');
   if (sub) {
     sub.classList.add('open');
-    sub.style.maxHeight = sub.scrollHeight + 'px';
+    sub.style.maxHeight = subMaxH(sub);
     const parent = sub.previousElementSibling;
     if (parent && parent.classList.contains('menu-parent')) { parent.classList.add('open', 'focus'); }
   }
@@ -2331,7 +2380,7 @@ $('#folderMenu').addEventListener('click', e => {
   menu.classList.add('open');
   if (parent && parent.classList.contains('menu-parent')) parent.classList.add('open', 'focus');
   renderFolderTree();
-  menu.style.maxHeight = menu.scrollHeight + 'px';
+  menu.style.maxHeight = subMaxH(menu);
 
   if (!isPinnedMode()) setSidebar(false);
 });
@@ -3281,7 +3330,9 @@ if (window.ResizeObserver) new ResizeObserver(queueSbar).observe(stage);
 })();
 
 /* 卡片交互 */
+let dragClickSuppress = 0;
 grid.addEventListener('click', e => {
+  if (dragClickSuppress && Date.now() - dragClickSuppress < 900) { dragClickSuppress = 0; return; }
   const btn = e.target.closest('button[data-act]');
   const card = e.target.closest('.gi');
   if (!card) return;
@@ -3302,6 +3353,35 @@ grid.addEventListener('click', e => {
   if (act === 'copy') { copyText(item.path); }
   if (act === 'fav') { toggleFav(item); btn.classList.toggle('on', state.fav.has(item.id)); card.classList.toggle('fav', state.fav.has(item.id)); }
 });
+
+/* 从卡片拖出到外部程序：走宿主原生 OLE 拖拽，给外部的是真实文件（CF_HDROP），不是虚拟主机的 https 链接 */
+(function initDragOut() {
+  if (!NATIVE) return;
+  let pendingDrag = null;
+  grid.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey) return;
+    if (e.target.closest('button, .cb')) return;
+    const card = e.target.closest('.gi'); if (!card) return;
+    const idx = +card.dataset.idx;
+    const item = state.list[idx]; if (!item) return;
+    pendingDrag = { item: item, x: e.clientX, y: e.clientY };
+  });
+  window.addEventListener('pointermove', e => {
+    if (!pendingDrag) return;
+    if (!(e.buttons & 1)) { pendingDrag = null; return; }
+    if (Math.abs(e.clientX - pendingDrag.x) < 7 && Math.abs(e.clientY - pendingDrag.y) < 7) return;
+    const it = pendingDrag.item;
+    pendingDrag = null;
+    dragClickSuppress = Date.now();     // 拖出后不要再触发卡片点击/打开大图
+    // 若拖的是已选中的卡片，把整个选区一起拖出
+    let items = (state.sel.size && state.sel.has(it.id)) ? selItems() : [it];
+    if (!items.length) items = [it];
+    nvSend('dragFiles', { items: selPayload(items) }).then(r => { window.__lastDrag = r; });
+  });
+  window.addEventListener('pointerup', () => { pendingDrag = null; });
+  window.addEventListener('pointercancel', () => { pendingDrag = null; });
+  grid.addEventListener('dragstart', e => { e.preventDefault(); });
+})();
 
 /* ---------------- 框选（默认加选） ---------------- */
 (function initMarquee() {
@@ -3599,6 +3679,23 @@ function renderSources() {
     const el = list.querySelector('.src-item[data-src="' + id + '"]');
     if (el) list.appendChild(el);
   });
+  syncSrcDrawerHeight();
+}
+
+/* 图源抽屉高度 = 正好 4 个图源条目的高度（条目自身高度 + 上下外边距） */
+function srcDrawerH() {
+  const list = $('#srcList'); if (!list) return '192px';
+  const it = list.querySelector('.src-item');
+  if (!it) return '192px';
+  const cs = getComputedStyle(it);
+  const h = it.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+  return Math.round(h * 4) + 'px';
+}
+function syncSrcDrawerHeight() {
+  const list = $('#srcList'); if (!list) return;
+  const h = srcDrawerH();
+  list.style.height = h;
+  if (list.classList.contains('open')) list.style.maxHeight = h;
 }
 
 /* ---------------- 按文件夹：目录树 ---------------- */
@@ -3630,9 +3727,9 @@ function buildFolderTree() {
     node.own++;
   }
 
-  // 一级目录默认展开
+  // 默认折叠：不自动展开任何图源目录，用户点箭头可手动展开
   if (!folderInit) {
-    root.children.forEach(c => folderOpen.add(c.path));
+    root.children.forEach(c => folderOpen.add('!collapsed:' + c.path));
     folderInit = true;
   }
 
@@ -3673,7 +3770,7 @@ function renderFolderTree() {
         '<span class="menu-count">' + n.count + '</span></li>';
     }).join('');
   }
-  if (menu.classList.contains('open')) menu.style.maxHeight = menu.scrollHeight + 'px';
+  if (menu.classList.contains('open')) menu.style.maxHeight = subMaxH(menu);
 }
 
 function toggleFolderOpen(path, depth) {
@@ -5063,6 +5160,28 @@ lbImg.addEventListener('dblclick', () => {
   if (lbHdOn) { lbHdClear(); lbHdSchedule(220); }
 });
 
+/* 灯箱里把大图拖到外部：100% 时走宿主原生文件拖拽（放大后的拖动仍用于平移） */
+(function initLbDragOut() {
+  if (!NATIVE) return;
+  let pend = null;
+  lbImg.addEventListener('mousedown', e => {
+    if (e.button !== 0 || lbScale > 1) return;
+    const it = state.list[lbIdx]; if (!it) return;
+    pend = { it: it, x: e.clientX, y: e.clientY };
+    e.preventDefault();                       // 别让浏览器走原生图片拖拽（那样会拖出 https 链接）
+  });
+  window.addEventListener('mousemove', e => {
+    if (!pend) return;
+    if (!(e.buttons & 1)) { pend = null; return; }
+    if (Math.abs(e.clientX - pend.x) < 7 && Math.abs(e.clientY - pend.y) < 7) return;
+    const it = pend.it; pend = null;
+    dragClickSuppress = Date.now();
+    nvSend('dragFiles', { items: [{ srcId: it.srcId, rel: it.path }] }).then(r => { window.__lastDrag = r; });
+  });
+  window.addEventListener('mouseup', () => { pend = null; });
+  lbImg.addEventListener('dragstart', e => { e.preventDefault(); });
+})();
+
 /* 「查看原图」：进入按视口懒加载的高清模式 */
 $('#lbOrig').onclick = () => {
   const it = state.list[lbIdx]; if (!it || !it.preview) return;
@@ -5090,6 +5209,22 @@ function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 const escAttr = esc;
+
+/* 图源抽屉：和「按文件夹」一样的抽屉，展开高度固定 192px，默认折叠 */
+(function initSrcDrawer() {
+  const head = $('#srcParent'), list = $('#srcList');
+  if (!head || !list) return;
+  head.addEventListener('click', () => {
+    const open = list.classList.contains('open');
+    if (open) {
+      list.style.maxHeight = '0px'; list.classList.remove('open'); head.classList.remove('open');
+    } else {
+      list.classList.add('open'); head.classList.add('open');
+      syncSrcDrawerHeight();
+      list.style.maxHeight = srcDrawerH();
+    }
+  });
+})();
 
 /* ---------------- 初始化 ---------------- */
 (function init() {

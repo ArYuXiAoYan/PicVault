@@ -277,8 +277,64 @@ namespace PicVault
             catch { }
 
             RemapSources();
+            // 运行时新增图源的 SetVirtualHostNameToFolderMapping 要等下一次导航才生效（WebView2 行为），
+            // 所以统一用 WebResourceRequested 按 host 直接把原图从磁盘读给页面，新增图源也能立刻看原图。
+            try
+            {
+                core.AddWebResourceRequestedFilter("https://src*.pv/*", CoreWebView2WebResourceContext.All);
+                core.WebResourceRequested += OnWebResourceRequested;
+            }
+            catch { }
             core.WebMessageReceived += OnMessage;
             core.Navigate("https://app.pv/index.html");
+        }
+
+        /* ---------------- 图源原图：WebResourceRequested 直接读盘 ---------------- */
+        string MimeOf(string path)
+        {
+            switch (Path.GetExtension(path).ToLowerInvariant())
+            {
+                case ".jpg": case ".jpeg": return "image/jpeg";
+                case ".png": return "image/png";
+                case ".gif": return "image/gif";
+                case ".webp": return "image/webp";
+                case ".bmp": return "image/bmp";
+                case ".svg": return "image/svg+xml";
+                case ".avif": return "image/avif";
+                case ".ico": return "image/x-icon";
+            }
+            return "application/octet-stream";
+        }
+
+        void OnWebResourceRequested(object sender, CoreWebView2WebResourceRequestedEventArgs e)
+        {
+            try
+            {
+                Uri u = new Uri(e.Request.Uri);
+                string host = u.Host;
+                if (!host.StartsWith("src", StringComparison.Ordinal) || !host.EndsWith(".pv", StringComparison.Ordinal)) return;
+                string srcId = host.Substring(3, host.Length - 6);
+                string root;
+                if (!srcPath.TryGetValue(srcId, out root)) return;
+                string rel = Uri.UnescapeDataString(u.AbsolutePath.TrimStart('/')).Replace('/', '\\');
+                if (rel.Length == 0 || rel.Contains(".."))
+                {
+                    e.Response = core.Environment.CreateWebResourceResponse(null, 404, "Not Found", "Content-Type: text/plain");
+                    return;
+                }
+                string full = Path.Combine(root, rel);
+                if (!File.Exists(full))
+                {
+                    e.Response = core.Environment.CreateWebResourceResponse(null, 404, "Not Found", "Content-Type: text/plain");
+                    return;
+                }
+                FileStream fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                e.Response = core.Environment.CreateWebResourceResponse(fs, 200, "OK", "Content-Type: " + MimeOf(full) + "\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *");
+            }
+            catch
+            {
+                try { e.Response = core.Environment.CreateWebResourceResponse(null, 500, "Error", "Content-Type: text/plain"); } catch { }
+            }
         }
 
         /* ---------------- 消息 ---------------- */
@@ -305,6 +361,7 @@ namespace PicVault
                 case "thumb": SendSingleThumb(msg); break;
                 case "cancelScan": cancelScan = true; break;
                 case "copyFiles": Guard(rid, cmd, delegate { CopyFiles(rid, msg); }); break;
+                case "dragFiles": Guard(rid, cmd, delegate { DragFiles(rid, msg); }); break;
                 case "deleteFiles": Guard(rid, cmd, delegate { DeleteFiles(rid, msg); }); break;
                 case "exportFiles": Guard(rid, cmd, delegate { ExportFiles(rid, msg); }); break;
                 case "openFolder": Guard(rid, cmd, delegate { OpenFolder(rid, msg); }); break;
@@ -1437,6 +1494,33 @@ namespace PicVault
             }
             catch { }
             Reply(rid, new Dictionary<string, object> { { "ok", ok }, { "count", paths.Count } });
+        }
+
+        /* 从页面发起原生文件拖拽：拖到资源管理器 / 聊天软件拿到的是真实文件（CF_HDROP），而不是 https 链接 */
+        void DragFiles(string rid, Dictionary<string, object> msg)
+        {
+            List<string> paths = new List<string>();
+            foreach (Dictionary<string, object> d in GetItemList(msg))
+            {
+                string p = FullOf(Get(d, "srcId"), Get(d, "rel"));
+                if (p != null && File.Exists(p)) paths.Add(p);
+            }
+            Reply(rid, new Dictionary<string, object> { { "ok", paths.Count > 0 }, { "count", paths.Count } });
+            if (paths.Count == 0) return;
+            try
+            {
+                // 只有真实按住鼠标左键时才进入 DoDragDrop 的模态循环，避免误触发后界面卡住
+                if ((Control.MouseButtons & MouseButtons.Left) == 0) return;
+                System.Collections.Specialized.StringCollection sc = new System.Collections.Specialized.StringCollection();
+                foreach (string p in paths) sc.Add(p);
+                DataObject data = new DataObject();
+                data.SetFileDropList(sc);
+                data.SetData("FileNameW", paths[0]);
+                data.SetData("FileName", paths[0]);
+                // 必须在 UI 线程、鼠标按下期间调用；DoDragDrop 会进入模态拖拽循环
+                web.DoDragDrop(data, DragDropEffects.Copy);
+            }
+            catch { }
         }
 
         void DeleteFiles(string rid, Dictionary<string, object> msg)
