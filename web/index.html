@@ -3106,6 +3106,50 @@ function refresh(resetScroll) {
   scheduleSave();
 }
 
+/* 删除后的局部刷新：保留 cut 之前的卡片和滚动位置，只重建从 cut 开始的瀑布流 */
+function refreshPartial(firstChanged) {
+  buildList();
+  const cut = Math.max(0, Math.min(firstChanged, state.list.length));
+  const prevTop = stage.scrollTop;
+  // 清掉受影响范围的已插入卡片（之前的卡片原样保留）
+  Array.from(grid.children).forEach(el => {
+    const i = +el.dataset.idx;
+    if (i >= cut) el.remove();
+  });
+  // 待插入的卡片里受影响的丢掉，让它们按新列表重新构建
+  Array.from(pendingCards.keys()).forEach(k => { if (k >= cut) pendingCards.delete(k); });
+  insertPos = Math.min(insertPos, cut);
+  state.shown = insertPos;
+  renderPos = insertPos;
+  requestMore();                            // 从 cut 开始补齐，requestMore 会重新分配 _idx
+  // 删除后内容瞬间变矮，浏览器会把 scrollTop 夹到 0 —— 重新填上后恢复原来的滚动位置
+  if (prevTop > 0) {
+    stage.scrollTop = prevTop;
+    requestMore();                          // 恢复滚动后底部可能还需要继续补卡片
+  }
+
+  updateStats();
+  renderSources();
+  renderFavGroups();
+  renderFolders();
+
+  const noResult = state.list.length === 0;
+  empty.classList.toggle('on', noResult);
+  empty.classList.toggle('none', noResult && state.sources.length > 0);
+  if (noResult && state.sources.length) {
+    let msg = '没有匹配的图片';
+    if (state.view === 'fav') msg = '收藏夹还是空的 · 点卡片上的 ☆ 收藏';
+    else if (state.view === 'favgroup') msg = '这个收藏组里还没有图片';
+    else if (state.view === 'folder') msg = '这里一张图都没有…主人是不是走错房间啦？';
+    else if (state.view === 'source') msg = '这个图源里没有图片';
+    else if (state.query) msg = '没有找到「' + state.query + '」';
+    $('#emptyNone').textContent = msg;
+  }
+  queueSbar();
+  setTimeout(queueSbar, 120);
+  scheduleSave();
+}
+
 /* ---------------- 右键菜单 ---------------- */
 let ctxItems = [], ctxSubEl = null;
 let ctxAnchorEl = null;
@@ -3559,10 +3603,16 @@ async function doDelete(items, from) {
 
   if (okCount) {
     const gone = new Set(res.okRel);
+    const oldList = state.list.slice();
+    let firstChanged = -1;
+    for (let i = 0; i < oldList.length; i++) {
+      if (gone.has(oldList[i].path)) { firstChanged = i; break; }
+    }
     state.sources.forEach(s => { s.items = s.items.filter(it => !gone.has(it.path)); });
     state.sel.forEach(id => { const it = itemIndex.get(id); if (it && gone.has(it.path)) state.sel.delete(id); });
     rebuildItems();
-    refresh(false);
+    if (firstChanged < 0) refresh(false);     // 删掉的不在当前视图里：照常整表刷新
+    else refreshPartial(firstChanged);        // 保留删除位置之前的卡片和滚动位置，只重建下半部分
     updateStats();
   }
   if (okCount && !failCount) toast(okCount + ' 张丢进回收站啦…疼吗？想它们了就找回来哦', 'success');
