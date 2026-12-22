@@ -431,14 +431,26 @@ namespace PicVault
                 return;
             }
 
-            SourceState exist = st.sources.FirstOrDefault(delegate (SourceState x)
+            // 相同目录 / 已有图源的子目录 / 包含已有图源的父目录 都拦下来，避免重复索引同一批文件
+            string pickedNorm = picked.TrimEnd('\\');
+            foreach (SourceState x in st.sources)
             {
-                return string.Equals(x.path.TrimEnd('\\'), picked.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
-            });
-            if (exist != null)
-            {
-                Send(new Dictionary<string, object> { { "ev", "toast" }, { "text", "这个早就收好啦～人家记得的哦" }, { "rid", rid } });
-                return;
+                string xn = x.path.TrimEnd('\\');
+                if (string.Equals(xn, pickedNorm, StringComparison.OrdinalIgnoreCase))
+                {
+                    Send(new Dictionary<string, object> { { "ev", "toast" }, { "text", "这个早就收好啦～人家记得的哦" }, { "rid", rid } });
+                    return;
+                }
+                if (pickedNorm.StartsWith(xn + "\\", StringComparison.OrdinalIgnoreCase))
+                {
+                    Send(new Dictionary<string, object> { { "ev", "toast" }, { "text", "「" + new DirectoryInfo(picked).Name + "」已经包含在图源「" + x.name + "」里啦～不用再单独添加哦" }, { "rid", rid } });
+                    return;
+                }
+                if (xn.StartsWith(pickedNorm + "\\", StringComparison.OrdinalIgnoreCase))
+                {
+                    Send(new Dictionary<string, object> { { "ev", "toast" }, { "text", "这个文件夹里已经有图源「" + x.name + "」啦～会重复的，换一个吧" }, { "rid", rid } });
+                    return;
+                }
             }
 
             SourceState src = new SourceState();
@@ -1575,9 +1587,13 @@ namespace PicVault
             }
 
             
+            List<object> okItems = new List<object>();
+            for (int i = 0; i < okRel.Count; i++)
+                okItems.Add(new Dictionary<string, object> { { "srcId", okSrc[i] }, { "rel", okRel[i] } });
+
             Reply(rid, new Dictionary<string, object>
             {
-                { "okRel", okRel }, { "fail", fail }, { "firstErr", firstErr }
+                { "okRel", okRel }, { "okSrc", okSrc }, { "okItems", okItems }, { "fail", fail }, { "firstErr", firstErr }
             });
         }
 

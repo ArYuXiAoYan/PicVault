@@ -437,6 +437,7 @@ body.resizing .sidebar,body.resizing .main{transition:none !important}
   transition:.15s;
 }
 .tb-btn:hover{background:#eef2ff;color:var(--accent)}
+.tb-btn:disabled,.tb-btn:disabled:hover{background:transparent;color:#9ca3af;opacity:.35;cursor:not-allowed}
 .tb-btn svg{width:16px;height:16px;stroke:currentColor}
 .tb-val{
   font-size:12px;font-weight:600;color:#374151;
@@ -970,8 +971,12 @@ body.dark .resizer::before{background:rgba(255,255,255,.08)}
 body.dark .toolbar{background:rgba(20,22,32,.75);border-color:rgba(255,255,255,.12);box-shadow:0 8px 24px rgba(0,0,0,.5)}
 body.dark .tb-btn{color:var(--ink-2)}
 body.dark .tb-btn:hover{background:rgba(139,127,245,.2);color:var(--accent)}
+body.dark .tb-btn:disabled,body.dark .tb-btn:disabled:hover{background:transparent;color:var(--ink-3);opacity:.4}
+body.dark .tb-btn:disabled svg{stroke:var(--ink-3)}
 body.dark .tb-val{color:var(--ink)}
 body.dark .gi{background:linear-gradient(135deg,#1f2230,#262a3a);box-shadow:0 2px 12px rgba(0,0,0,.3)}
+/* 深色模式下保持选中卡片的红色描边（否则会被上面的 body.dark .gi 阴影覆盖） */
+body.dark .gi.sel{box-shadow:0 0 0 1px #fff,0 0 0 4px #ef4444,0 0 0 6px rgba(239,68,68,.22),0 0 26px rgba(239,68,68,.55)}
 body.dark .gi img{background:#1a1d28}
 body.dark .gi.thumb-fail{background:repeating-linear-gradient(45deg,#1e212c,#1e212c 8px,#232733 8px,#232733 16px)}
 body.dark .gi.thumb-fail::before{color:var(--ink-3)}
@@ -2442,7 +2447,13 @@ $('#searchClear').onclick = () => {
 function applyCols() {
   document.documentElement.style.setProperty('--cols', state.cols);
   $('#colVal').textContent = state.cols + ' 列';
+  syncColBtns();
   requestAnimationFrame(layoutAll);
+}
+function syncColBtns() {
+  const pm = $('#colMinus'), pp = $('#colPlus');
+  if (pm) pm.disabled = state.cols <= 1;
+  if (pp) pp.disabled = state.cols >= 8;
 }
 $('#colMinus').onclick = () => { state.cols = Math.max(1, state.cols - 1); state.userCols = true; applyCols(); saveStore(); };
 $('#colPlus').onclick = () => { state.cols = Math.min(8, state.cols + 1); state.userCols = true; applyCols(); saveStore(); };
@@ -2487,6 +2498,7 @@ function autoCols() {
   state.cols = w <= 560 ? 1 : w <= 860 ? 2 : w <= 1180 ? 3 : 4;
   document.documentElement.style.setProperty('--cols', state.cols);
   $('#colVal').textContent = state.cols + ' 列';
+  if (typeof syncColBtns === 'function') syncColBtns();
 }
 
 /* ---------------- 数据 ---------------- */
@@ -2896,10 +2908,62 @@ function rebuildItems() {
   }
   state.items = all;
   resetFolderTree();
+  invalidateSortCache();
+}
+
+/* 排序结果缓存：state.items 变了就清空（rebuildItems 里调用 invalidateSortCache） */
+let sortCache = {};
+function invalidateSortCache() { sortCache = {}; }
+
+/* 按文件大小排序（LSD 基数排序，O(n)）：23 万张也比 Array.prototype.sort 快 */
+function sortBySize(items, asc) {
+  const n = items.length;
+  if (n < 2) return items.slice();
+  const dv = new DataView(new ArrayBuffer(8));
+  const hi = new Uint32Array(n), lo = new Uint32Array(n);
+  for (let i = 0; i < n; i++) {
+    dv.setFloat64(0, items[i].size || 0);
+    hi[i] = dv.getUint32(0); lo[i] = dv.getUint32(4);
+  }
+  let idx = new Uint32Array(n);
+  for (let i = 0; i < n; i++) idx[i] = i;
+  let tmp = new Uint32Array(n);
+  const cnt = new Uint32Array(65536);
+  // 非负浮点数的 IEEE754 位模式与数值大小同序 → 直接按 64 位无符号整数做 4 轮 16 位稳定基数排序
+  for (let pass = 0; pass < 4; pass++) {
+    cnt.fill(0);
+    const src = pass < 2 ? lo : hi;
+    const shift = (pass % 2) * 16;
+    for (let i = 0; i < n; i++) cnt[(src[idx[i]] >>> shift) & 0xFFFF]++;
+    let sum = 0;
+    for (let k = 0; k < 65536; k++) { const c = cnt[k]; cnt[k] = sum; sum += c; }
+    for (let i = 0; i < n; i++) { const p = idx[i]; tmp[cnt[(src[p] >>> shift) & 0xFFFF]++] = p; }
+    const sw = idx; idx = tmp; tmp = sw;
+  }
+  const out = new Array(n);
+  if (asc) for (let i = 0; i < n; i++) out[i] = items[idx[i]];
+  else for (let i = 0; i < n; i++) out[i] = items[idx[n - 1 - i]];
+  return out;
+}
+
+/* 取「全部图片」按当前排序键排好的数组（带缓存）；视图/搜索只需在它上面 filter，不再每次重新排序 */
+function getSorted(sort, asc) {
+  const key = sort + (asc ? ':asc' : ':desc');
+  if (sortCache[key]) return sortCache[key];
+  let arr;
+  if (sort === 'size') {
+    arr = sortBySize(state.items, asc);
+  } else if (sort === 'name') {
+    arr = state.items.slice().sort((a, b) => (a.srcName + '/' + a.path).localeCompare(b.srcName + '/' + b.path, 'zh-CN') * (asc ? 1 : -1));
+  } else {
+    arr = state.items.slice().sort(asc ? (a, b) => a.mtime - b.mtime : (a, b) => b.mtime - a.mtime);
+  }
+  sortCache[key] = arr;
+  return arr;
 }
 
 function buildList() {
-  let arr = state.items;
+  let arr = getSorted(state.sort, state.asc);
   if (state.view === 'fav') arr = arr.filter(i => state.fav.has(i.id));
   else if (state.view === 'favgroup') {
     const g = favGroupById(state.favCurrent);
@@ -2916,12 +2980,6 @@ function buildList() {
   const q = state.query.toLowerCase();
   if (q) arr = arr.filter(i => (i.srcName + '/' + i.path).toLowerCase().includes(q));
 
-  const dir = state.asc ? 1 : -1;
-  arr = arr.slice().sort((a, b) => {
-    if (state.sort === 'name') return (a.srcName + '/' + a.path).localeCompare(b.srcName + '/' + b.path, 'zh-CN') * dir;
-    if (state.sort === 'size') return (a.size - b.size) * dir;
-    return (a.mtime - b.mtime) * dir;
-  });
   state.list = arr;
   listIndex.clear();
   for (let k = 0; k < arr.length; k++) listIndex.set(arr[k].id, k);
@@ -3297,7 +3355,9 @@ grid.addEventListener('contextmenu', e => {
       label: '删除', danger: true, action: (rect) => {
         if (!targets.length) return;
         const text = targets.length === 1 ? '确认删除这张图片？' : '确认删除所选的全部图片？';
-        showConfirm(centerAnchor(item._card) || rect, text, () => doDelete(targets));
+        // 单张 → 图片可见部分的中央；多张 → 右键菜单里的「删除」项
+        const anchor = targets.length === 1 ? (centerAnchor(item._card) || rect) : rect;
+        showConfirm(anchor, text, () => doDelete(targets));
       }
     }
   ]);
@@ -3590,8 +3650,11 @@ function bulkDelete(anchor) {
   const items = selItems();
   if (!items.length) return;
   const text = items.length === 1 ? '确认删除这张图片？' : '确认删除所选的全部图片？';
-  const first = items[0];
-  showConfirm(centerAnchor(first && first._card) || anchor || $('#bulkBar'), text, () => doDelete(items, 'bulk'));
+  // 单张 → 指向图片可见部分的中央；多张 → 指向被点的「删除」按钮
+  const target = items.length === 1
+    ? (centerAnchor(items[0] && items[0]._card) || anchor || $('#bulkBar'))
+    : (anchor || $('#bulkBar'));
+  showConfirm(target, text, () => doDelete(items, 'bulk'));
 }
 
 async function doDelete(items, from) {
@@ -3602,14 +3665,19 @@ async function doDelete(items, from) {
   const failCount = res && res.fail ? res.fail : 0;
 
   if (okCount) {
-    const gone = new Set(res.okRel);
+    // 优先按宿主回的 srcId+rel 精确匹配（不同图源里可能有相同的相对路径）；旧宿主没有 okItems 时退回按 path
+    const okItems = (res && res.okItems) || null;
+    const goneId = new Set();
+    if (okItems) okItems.forEach(o => { if (o && o.srcId != null && o.rel != null) goneId.add(o.srcId + '|' + o.rel); });
+    const goneRel = new Set(res.okRel);
+    const isGone = goneId.size ? (it => goneId.has(it.id)) : (it => goneRel.has(it.path));
     const oldList = state.list.slice();
     let firstChanged = -1;
     for (let i = 0; i < oldList.length; i++) {
-      if (gone.has(oldList[i].path)) { firstChanged = i; break; }
+      if (isGone(oldList[i])) { firstChanged = i; break; }
     }
-    state.sources.forEach(s => { s.items = s.items.filter(it => !gone.has(it.path)); });
-    state.sel.forEach(id => { const it = itemIndex.get(id); if (it && gone.has(it.path)) state.sel.delete(id); });
+    state.sources.forEach(s => { s.items = s.items.filter(it => !isGone(it)); });
+    state.sel.forEach(id => { const it = itemIndex.get(id); if (it && isGone(it)) state.sel.delete(id); });
     rebuildItems();
     if (firstChanged < 0) refresh(false);     // 删掉的不在当前视图里：照常整表刷新
     else refreshPartial(firstChanged);        // 保留删除位置之前的卡片和滚动位置，只重建下半部分
@@ -5210,27 +5278,8 @@ lbImg.addEventListener('dblclick', () => {
   if (lbHdOn) { lbHdClear(); lbHdSchedule(220); }
 });
 
-/* 灯箱里把大图拖到外部：100% 时走宿主原生文件拖拽（放大后的拖动仍用于平移） */
-(function initLbDragOut() {
-  if (!NATIVE) return;
-  let pend = null;
-  lbImg.addEventListener('mousedown', e => {
-    if (e.button !== 0 || lbScale > 1) return;
-    const it = state.list[lbIdx]; if (!it) return;
-    pend = { it: it, x: e.clientX, y: e.clientY };
-    e.preventDefault();                       // 别让浏览器走原生图片拖拽（那样会拖出 https 链接）
-  });
-  window.addEventListener('mousemove', e => {
-    if (!pend) return;
-    if (!(e.buttons & 1)) { pend = null; return; }
-    if (Math.abs(e.clientX - pend.x) < 7 && Math.abs(e.clientY - pend.y) < 7) return;
-    const it = pend.it; pend = null;
-    dragClickSuppress = Date.now();
-    nvSend('dragFiles', { items: [{ srcId: it.srcId, rel: it.path }] }).then(r => { window.__lastDrag = r; });
-  });
-  window.addEventListener('mouseup', () => { pend = null; });
-  lbImg.addEventListener('dragstart', e => { e.preventDefault(); });
-})();
+/* 灯箱大图不提供拖出文件（容易误触）：禁用浏览器原生拖拽，拖动只用于看大图/平移 */
+lbImg.addEventListener('dragstart', e => { e.preventDefault(); });
 
 /* 「查看原图」：进入按视口懒加载的高清模式 */
 $('#lbOrig').onclick = () => {
