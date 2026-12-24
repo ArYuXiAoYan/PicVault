@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Windows.Media.Imaging;
@@ -43,9 +44,40 @@ namespace PicVault
         public long mtime;
     }
 
+    /* 限制长度的只读流包装（给 Range 响应使用） */
+    public class RangeStream : Stream
+    {
+        Stream inner; long remain;
+        public RangeStream(Stream inner, long len) { this.inner = inner; this.remain = len; }
+        public override bool CanRead { get { return true; } }
+        public override bool CanSeek { get { return false; } }
+        public override bool CanWrite { get { return false; } }
+        public override long Length { get { return remain; } }
+        public override long Position { get { return 0; } set { } }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (remain <= 0) return 0;
+            int n = inner.Read(buffer, offset, (int)Math.Min(count, remain));
+            remain -= n;
+            return n;
+        }
+        public override long Seek(long offset, SeekOrigin origin) { return 0; }
+        public override void SetLength(long value) { }
+        public override void Write(byte[] buffer, int offset, int count) { }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { try { inner.Dispose(); } catch { } }
+            base.Dispose(disposing);
+        }
+    }
+
     public class MainForm : Form
     {
-        static readonly string[] Exts = { ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp", ".svg" };
+        static readonly string[] Exts = { ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp", ".svg",
+            ".mp4", ".m4v", ".mkv", ".mk3d", ".webm", ".avi", ".mov", ".qt", ".wmv", ".asf", ".flv", ".f4v",
+            ".ts", ".m2ts", ".mts", ".mpg", ".mpeg", ".mpe", ".mpv", ".m2v", ".vob", ".3gp", ".3g2",
+            ".ogm", ".ogv", ".rm", ".rmvb", ".divx", ".amv", ".mxf", ".wtv", ".dvr-ms", ".evo", ".dat" };
         static readonly string[] GdiExts = { ".jpg", ".jpeg", ".png", ".gif", ".bmp" };
 
         WebView2 web;
@@ -74,6 +106,25 @@ namespace PicVault
         volatile bool cancelScan = false;
         bool booted = false;
 
+        /* ---------------- 内置视频播放器（DirectShow + MPC-BE 源码编译的 filters） ---------------- */
+        Panel vidHost = null;
+        Panel vidBar = null;
+        Button vBtnPlay, vBtnStop, vBtnFs, vBtnClose;
+        Button vBtnSub = null;
+        ContextMenuStrip vSubMenu = null;
+        PicVaultSub.SubtitleOverlay subOverlay = null;
+        TrackBar vSeekTb, vVolTb;
+        Label vTimeLbl;
+        MpcGraphPlayer vidPlayer = null;
+        System.Windows.Forms.Timer vidTimer = null;
+        System.Windows.Forms.Timer vidHoverTimer = null;
+        bool vPaused = false, vFull = false, vDragging = false, vBarShown = true;
+        DateTime vLastMouseMove = DateTime.Now;
+        Point vLastCursorPos = new Point(-1, -1);
+        FormBorderStyle vPrevBorderStyle;
+        FormWindowState vPrevWindowState;
+        Rectangle vPrevBounds;
+
         public MainForm()
         {
             ser.MaxJsonLength = int.MaxValue;
@@ -93,12 +144,14 @@ namespace PicVault
             web.Dock = DockStyle.Fill;
             Controls.Add(web);
             Load += OnLoaded;
+            FormClosing += delegate { try { VideoClose(false); } catch { } };
         }
 
         /* ---------------- 启动 ---------------- */
         void InitPaths()
         {
             installDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+            MpcGraphPlayer.FiltersDir = Path.Combine(installDir, "mpcbe-filters");
             dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PicVault");
             cacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PicVault", "cache");
             thumbDir = Path.Combine(cacheDir, "thumbs");
@@ -262,6 +315,20 @@ namespace PicVault
             }
 
             core = web.CoreWebView2;
+            try
+            {
+                core.ProcessFailed += delegate(object s3, CoreWebView2ProcessFailedEventArgs e3)
+                {
+                    try
+                    {
+                        string dd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PicVault");
+                        Directory.CreateDirectory(dd);
+                        File.AppendAllText(Path.Combine(dd, "crash.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " WebView2 ProcessFailed: " + e3.ProcessFailedKind + " exit=" + e3.ExitCode + " desc=" + e3.ProcessDescription + "\r\n");
+                    }
+                    catch { }
+                };
+            }
+            catch { }
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
@@ -302,6 +369,19 @@ namespace PicVault
                 case ".svg": return "image/svg+xml";
                 case ".avif": return "image/avif";
                 case ".ico": return "image/x-icon";
+                case ".mp4": case ".m4v": return "video/mp4";
+                case ".mkv": case ".mk3d": return "video/x-matroska";
+                case ".webm": return "video/webm";
+                case ".avi": return "video/x-msvideo";
+                case ".mov": case ".qt": return "video/quicktime";
+                case ".wmv": case ".asf": return "video/x-ms-wmv";
+                case ".flv": case ".f4v": return "video/x-flv";
+                case ".ts": case ".m2ts": case ".mts": return "video/mp2t";
+                case ".mpg": case ".mpeg": case ".mpe": case ".mpv": case ".m2v": case ".vob": return "video/mpeg";
+                case ".3gp": case ".3g2": return "video/3gpp";
+                case ".ogv": case ".ogm": return "video/ogg";
+                case ".rm": case ".rmvb": return "application/vnd.rn-realmedia";
+                case ".mxf": return "application/mxf";
             }
             return "application/octet-stream";
         }
@@ -328,8 +408,49 @@ namespace PicVault
                     e.Response = core.Environment.CreateWebResourceResponse(null, 404, "Not Found", "Content-Type: text/plain");
                     return;
                 }
+                string range = null;
+                try { range = e.Request.Headers.GetHeader("Range"); } catch { }
                 FileStream fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                e.Response = core.Environment.CreateWebResourceResponse(fs, 200, "OK", "Content-Type: " + MimeOf(full) + "\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *");
+                long total = fs.Length;
+                string mime = MimeOf(full);
+                if (!string.IsNullOrEmpty(range) && range.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase) && total > 0)
+                {
+                    string spec = range.Substring(6).Trim();
+                    int comma = spec.IndexOf(',');
+                    if (comma >= 0) spec = spec.Substring(0, comma);
+                    long start = 0, end = total - 1;
+                    int dash = spec.IndexOf('-');
+                    bool ok = dash >= 0;
+                    if (ok)
+                    {
+                        string a = spec.Substring(0, dash).Trim();
+                        string b = spec.Substring(dash + 1).Trim();
+                        if (a.Length == 0)
+                        {
+                            long suffix;
+                            ok = long.TryParse(b, out suffix) && suffix > 0;
+                            if (ok) { start = Math.Max(0, total - suffix); end = total - 1; }
+                        }
+                        else
+                        {
+                            ok = long.TryParse(a, out start);
+                            if (ok && b.Length > 0) ok = long.TryParse(b, out end);
+                            else if (ok) end = total - 1;
+                            if (ok) { start = Math.Max(0, Math.Min(start, total - 1)); end = Math.Max(start, Math.Min(end, total - 1)); }
+                        }
+                    }
+                    if (ok && start <= end)
+                    {
+                        fs.Seek(start, SeekOrigin.Begin);
+                        long len = end - start + 1;
+                        string h = "Content-Type: " + mime + "\r\nAccept-Ranges: bytes\r\nContent-Range: bytes " + start + "-" + end + "/" + total +
+                                   "\r\nContent-Length: " + len + "\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *";
+                        e.Response = core.Environment.CreateWebResourceResponse(new RangeStream(fs, len), 206, "Partial Content", h);
+                        return;
+                    }
+                }
+                e.Response = core.Environment.CreateWebResourceResponse(fs, 200, "OK",
+                    "Content-Type: " + mime + "\r\nAccept-Ranges: bytes\r\nContent-Length: " + total + "\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *");
             }
             catch
             {
@@ -370,6 +491,12 @@ namespace PicVault
                 case "saveBg": Guard(rid, cmd, delegate { SaveBg(rid, msg); }); break;
                 case "getBg": Guard(rid, cmd, delegate { GetBg(rid); }); break;
                 case "clearBg": Guard(rid, cmd, delegate { ClearBg(rid); }); break;
+                case "vthumbGet": Guard(rid, cmd, delegate { VThumbGet(rid, msg); }); break;
+                case "vthumbSave": Guard(rid, cmd, delegate { VThumbSave(rid, msg); }); break;
+                case "vthumbGen": Guard(rid, cmd, delegate { VThumbGen(rid, msg); }); break;
+                case "vthumbProbe": Guard(rid, cmd, delegate { VThumbProbe(rid, msg); }); break;
+                case "videoPlay": Guard(rid, cmd, delegate { VideoPlay(rid, msg); }); break;
+                case "videoStop": Guard(rid, cmd, delegate { VideoStop(rid); }); break;
             }
         }
 
@@ -379,9 +506,31 @@ namespace PicVault
             return d.TryGetValue(k, out v) ? v : null;
         }
 
+        static readonly object diagLock = new object();
+        public static void DiagLog(string s)
+        {
+            try
+            {
+                string dd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PicVault");
+                Directory.CreateDirectory(dd);
+                string line = DateTime.Now.ToString("HH:mm:ss.fff") + " " + s + "\r\n";
+                lock (diagLock) File.AppendAllText(Path.Combine(dd, "diag.log"), line);
+            }
+            catch { }
+        }
+        public static string MemStat()
+        {
+            try
+            {
+                Process p = Process.GetCurrentProcess();
+                return "priv=" + (p.PrivateMemorySize64 >> 20) + "MB ws=" + (p.WorkingSet64 >> 20) + "MB managed=" + (GC.GetTotalMemory(false) >> 20) + "MB thr=" + p.Threads.Count;
+            }
+            catch { return ""; }
+        }
         void Send(object payload)
         {
             if (core == null) return;
+            try { Dictionary<string, object> dd = payload as Dictionary<string, object>; if (dd != null) { object evv; if (dd.TryGetValue("ev", out evv)) DiagLog("Send ev=" + evv + " " + MemStat()); } } catch { }
             string json = ser.Serialize(payload);
             Action act = delegate
             {
@@ -504,6 +653,12 @@ namespace PicVault
             return Array.IndexOf(GdiExts, e) >= 0;
         }
 
+        bool IsVideo(string path)
+        {
+            string e = Path.GetExtension(path).ToLowerInvariant();
+            return Array.IndexOf(Exts, e) >= 0 && Array.IndexOf(GdiExts, e) < 0 && e != ".webp" && e != ".avif" && e != ".svg";
+        }
+
         void Scan(string srcId, bool full)
         {
             string root;
@@ -579,7 +734,7 @@ namespace PicVault
                 TryGetUsn(VolumeOf(root), out jid, out f, out n);
 
                 StringBuilder sb = new StringBuilder(1 << 22);
-                sb.Append("PV2\n");
+                sb.Append("PV3\n");
                 sb.Append(DateTime.UtcNow.Ticks).Append('|').Append(items.Count).Append('|')
                   .Append(VolumeOf(root)).Append('|').Append(jid).Append('|').Append(n).Append('\n');
 
@@ -619,7 +774,7 @@ namespace PicVault
             try
             {
                 string[] lines = File.ReadAllLines(p, Encoding.UTF8);
-                if (lines.Length < 2 || !lines[0].StartsWith("PV2")) return false;
+                if (lines.Length < 2 || !lines[0].StartsWith("PV3")) return false;
                 string[] head = lines[1].Split('|');
                 if (head.Length < 5) return false;
                 long.TryParse(head[0], out indexedAt);
@@ -880,6 +1035,7 @@ namespace PicVault
 
         void DoScan(string srcId, string root)
         {
+            DiagLog("DoScan enter src=" + srcId + " root=" + root + " " + MemStat());
             cancelScan = false;
             SendIndex[srcId] = 0;
             // 通知前端：这次扫描会从头开始，请清空该源已有条目（防止重复累积）
@@ -901,16 +1057,19 @@ namespace PicVault
                     it.size = fi.Length;
                     it.mtime = ToUnix(fi.LastWriteTimeUtc);
                     all.Add(it);
-                    if (all.Count % 400 == 0) Flush(srcId, all, false);
+                    if (all.Count % 400 == 0) { DiagLog("DoScan n=" + all.Count + " " + MemStat()); Flush(srcId, all, false); }
                 }
             }
             catch (Exception ex) { err = ex.Message; }
 
+            DiagLog("DoScan enum done n=" + all.Count + " err=" + err + " " + MemStat());
             fileCache[srcId] = all;
             Flush(srcId, all, true);
+            DiagLog("DoScan flush done " + MemStat());
             if (err != null) Send(new Dictionary<string, object> { { "ev", "scanError" }, { "srcId", srcId }, { "message", err } });
             // 缩略图改为按需生成（前端请求哪张生成哪张），不再全量预生成
             if (!cancelScan) SaveIndex(srcId, root, all);
+            DiagLog("DoScan end n=" + all.Count + " " + MemStat());
         }
 
         long ToUnix(DateTime utc)
@@ -922,6 +1081,7 @@ namespace PicVault
         {
             // 分批发送，避免一次几 MB 的消息
             int sent = SendIndex.ContainsKey(srcId) ? SendIndex[srcId] : 0;
+            DiagLog("Flush enter sent=" + sent + " all=" + all.Count + " done=" + done + " " + MemStat());
             const int CH = 400;
             while (sent < all.Count)
             {
@@ -979,6 +1139,7 @@ namespace PicVault
 
         void BuildThumbs(string srcId, List<FileItem> all)
         {
+            DiagLog("BuildThumbs src=" + srcId + " n=" + all.Count + " " + MemStat());
             string root = srcPath.ContainsKey(srcId) ? srcPath[srcId] : null;
             if (root == null) return;
             foreach (FileItem f in all)
@@ -1105,17 +1266,50 @@ namespace PicVault
             catch { return false; }
         }
 
+        static readonly SemaphoreSlim thumbGate = new SemaphoreSlim(2);
         void MakeOne(string srcId, string root, FileItem f)
         {
+            // 内存保险：处理前若进程私有内存已超过 900MB，先回收；回收仍不降就跳过这张（占位），避免继续堆积导致进程崩溃
+            try
+            {
+                long p0 = Process.GetCurrentProcess().PrivateMemorySize64 >> 20;
+                if (p0 > 900)
+                {
+                    GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                    long p1 = Process.GetCurrentProcess().PrivateMemorySize64 >> 20;
+                    if (p1 > 900)
+                    {
+                        DiagLog("MakeOne SKIP highmem priv=" + p1 + "MB " + f.name);
+                        Send(new Dictionary<string, object> { { "ev", "thumb" }, { "srcId", srcId }, { "rel", f.rel }, { "url", null }, { "w", 0 }, { "h", 0 } });
+                        return;
+                    }
+                }
+            }
+            catch { }
+            thumbGate.Wait();
+            try { MakeOneInner(srcId, root, f); }
+            finally { thumbGate.Release(); }
+        }
+        void MakeOneInner(string srcId, string root, FileItem f)
+        {
+            DiagLog("MakeOne enter " + f.name + " size=" + f.size + " " + MemStat());
             string key = ThumbKey(f);
             string outPath = Path.Combine(thumbDir, key + ".jpg");
             string bigPath = Path.Combine(thumbDir, key + "_big.jpg");
             string full = Path.Combine(root, f.rel.Replace('/', '\\'));
             int w = 0, h = 0;
+            if (IsVideo(full))
+            {
+                // 视频的缩略图/时长由前端用 <video> 截帧得到，宿主不生成
+                Send(new Dictionary<string, object> { { "ev", "thumb" }, { "srcId", srcId }, { "rel", f.rel }, { "url", null }, { "w", 0 }, { "h", 0 }, { "video", true } });
+                return;
+            }
 
             int ow0 = 0, oh0 = 0;
             bool hasSize = TryGetImageSize(full, out ow0, out oh0);
-            bool huge = (f.size > 60L * 1024 * 1024) || (hasSize && (long)ow0 * (long)oh0 > 100000000L);
+            bool huge = (f.size > 8L * 1024 * 1024) || (hasSize && (long)ow0 * (long)oh0 > 24000000L);
+            // 缩略图完成后若非托管内存偏高，强制一次 GC 让 GDI+/WIC 的中间对象及时释放
+            try { Process cp = Process.GetCurrentProcess(); if ((cp.PrivateMemorySize64 >> 20) > 500) { int before = (int)(cp.PrivateMemorySize64 >> 20); GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); cp.Refresh(); DiagLog("MemGuard GC before=" + before + "MB after=" + (cp.PrivateMemorySize64 >> 20) + "MB " + MemStat()); } } catch { }
             int orientation = TryGetOrientation(full);
             bool swap = orientation >= 5 && orientation <= 8;
 
@@ -1367,6 +1561,7 @@ namespace PicVault
         void SendSingleThumb(Dictionary<string, object> msg)
         {
             string srcId = Convert.ToString(Get(msg, "srcId"));
+            DiagLog("thumbReq " + Convert.ToString(Get(msg, "rel")) + " " + MemStat());
             string rel = Convert.ToString(Get(msg, "rel"));
             string rid = msg.ContainsKey("rid") ? Convert.ToString(msg["rid"]) : null;
             string root;
@@ -1464,6 +1659,7 @@ namespace PicVault
 
         void Guard(string rid, string cmd, Action body)
         {
+            try { DiagLog("cmd=" + cmd + " rid=" + rid + " " + MemStat()); } catch { }
             try { body(); }
             catch (Exception ex)
             {
@@ -1962,6 +2158,474 @@ namespace PicVault
             }
         }
 
+        /* ---------------- 内置视频播放器：DirectShow（MPC-BE 源码编译出来的 filters） ---------------- */
+        void VideoPlay(string rid, Dictionary<string, object> msg)
+        {
+            try
+            {
+                string full = FullOf(Convert.ToString(Get(msg, "srcId")), Convert.ToString(Get(msg, "rel")));
+                if (full == null || !File.Exists(full)) { Reply(rid, new Dictionary<string, object> { { "ok", false }, { "err", "文件不存在" } }); return; }
+                bool ok = VideoOpenFile(full);
+                if (ok) Reply(rid, new Dictionary<string, object> { { "ok", true } });
+                else Reply(rid, new Dictionary<string, object> { { "ok", false }, { "err", "这个格式暂时没打开成功（详见 video_last.log）" } });
+            }
+            catch (Exception ex) { Reply(rid, new Dictionary<string, object> { { "ok", false }, { "err", ex.Message } }); }
+        }
+
+        void VideoStop(string rid)
+        {
+            VideoClose(false);
+            if (rid != null) Reply(rid, new Dictionary<string, object> { { "ok", true } });
+        }
+
+        Button MakeVidBtn(string text)
+        {
+            Button b = new Button();
+            b.Text = text;
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = 0;
+            b.BackColor = Color.FromArgb(40, 44, 58);
+            b.ForeColor = Color.White;
+            b.TabStop = false;
+            b.Font = new Font("Microsoft YaHei UI", 9f);
+            b.Cursor = Cursors.Hand;
+            return b;
+        }
+
+        void BuildVideoUi()
+        {
+            vidHost = new Panel();
+            vidHost.BackColor = Color.Black;
+            vidHost.Dock = DockStyle.Fill;
+            vidHost.SizeChanged += delegate { try { if (vidPlayer != null) vidPlayer.Resize(vidHost.ClientSize.Width, vidHost.ClientSize.Height); } catch { } };
+
+            vidBar = new Panel();
+            vidBar.Dock = DockStyle.Bottom;
+            vidBar.Height = 50;
+            vidBar.BackColor = Color.FromArgb(22, 24, 30);
+            vidBar.Resize += delegate { LayoutVideoBar(); };
+
+            vBtnPlay = MakeVidBtn("暂停");
+            vBtnPlay.Click += delegate { VidTogglePlay(); };
+            vBtnStop = MakeVidBtn("停止");
+            vBtnStop.Click += delegate { if (vidPlayer != null) { vidPlayer.StopPlay(); vPaused = true; vBtnPlay.Text = "播放"; } };
+            vBtnSub = MakeVidBtn("字幕");
+            vBtnSub.Click += delegate { ShowSubMenu(); };
+            vTimeLbl = new Label();
+            vTimeLbl.ForeColor = Color.FromArgb(235, 237, 245);
+            vTimeLbl.BackColor = Color.FromArgb(22, 24, 30);
+            vTimeLbl.AutoSize = false;
+            vTimeLbl.TextAlign = ContentAlignment.MiddleCenter;
+            vTimeLbl.Font = new Font("Consolas", 9.5f);
+            vTimeLbl.Text = "00:00 / 00:00";
+            vSeekTb = new TrackBar();
+            vSeekTb.Minimum = 0; vSeekTb.Maximum = 10000; vSeekTb.TickStyle = TickStyle.None;
+            vSeekTb.AutoSize = false; vSeekTb.BackColor = Color.FromArgb(22, 24, 30);
+            vSeekTb.MouseDown += delegate { vDragging = true; };
+            vSeekTb.MouseUp += delegate { vDragging = false; VidSeekTo(); };
+            vSeekTb.Scroll += delegate { if (vDragging && vidPlayer != null) { long d = vidPlayer.Duration(); if (d > 0) vidPlayer.Seek(d * vSeekTb.Value / 10000); } };
+            vVolTb = new TrackBar();
+            vVolTb.Minimum = 0; vVolTb.Maximum = 100; vVolTb.Value = 72; vVolTb.TickStyle = TickStyle.None;
+            vVolTb.AutoSize = false; vVolTb.BackColor = Color.FromArgb(22, 24, 30);
+            vVolTb.Scroll += delegate { if (vidPlayer != null) vidPlayer.SetVolume(-10000 + vVolTb.Value * 100); };
+            vBtnFs = MakeVidBtn("全屏");
+            vBtnFs.Click += delegate { VidToggleFull(); };
+            vBtnClose = MakeVidBtn("关闭");
+            vBtnClose.Click += delegate { VideoClose(true); };
+
+            vidBar.Controls.Add(vBtnPlay);
+            vidBar.Controls.Add(vBtnStop);
+            vidBar.Controls.Add(vBtnSub);
+            vidBar.Controls.Add(vTimeLbl);
+            vidBar.Controls.Add(vSeekTb);
+            vidBar.Controls.Add(vVolTb);
+            vidBar.Controls.Add(vBtnFs);
+            vidBar.Controls.Add(vBtnClose);
+            Controls.Add(vidHost);
+            Controls.Add(vidBar);
+            vidHost.Visible = false;
+            vidBar.Visible = false;
+            KeyPreview = true;
+            KeyDown += delegate(object s2, KeyEventArgs e2)
+            {
+                if (vidHost == null || !vidHost.Visible) return;
+                if (e2.KeyCode == Keys.Escape)
+                {
+                    e2.Handled = true;
+                    if (vFull) VidToggleFull(); else VideoClose(true);
+                }
+                else if (e2.KeyCode == Keys.Space)
+                {
+                    e2.Handled = true;
+                    VidTogglePlay();
+                }
+            };
+        }
+
+        void LayoutVideoBar()
+        {
+            if (vidBar == null) return;
+            int W = vidBar.ClientSize.Width, y = 10, h = 30;
+            int x = 10;
+            vBtnPlay.SetBounds(x, y, 64, h); x += 70;
+            vBtnStop.SetBounds(x, y, 56, h); x += 62;
+            vBtnSub.SetBounds(x, y, 56, h); x += 62;
+            vTimeLbl.SetBounds(x, 0, 132, 50); x += 138;
+            int rx = W - 8;
+            vBtnClose.SetBounds(rx - 56, y, 56, h); rx -= 62;
+            vBtnFs.SetBounds(rx - 72, y, 72, h); rx -= 78;
+            vVolTb.SetBounds(rx - 86, 8, 86, 32); rx -= 92;
+            int sw = Math.Max(80, rx - x - 8);
+            vSeekTb.SetBounds(x, 8, sw, 32);
+        }
+
+        bool VideoOpenFile(string full)
+        {
+            if (vidHost == null) BuildVideoUi();
+            if (subOverlay != null) { try { subOverlay.Dispose(); } catch { } subOverlay = null; }
+            if (vidPlayer != null) { try { vidPlayer.Dispose(); } catch { } vidPlayer = null; }
+            if (vidTimer != null) vidTimer.Stop();
+            if (vidHoverTimer != null) vidHoverTimer.Stop();
+            if (vFull) VidToggleFull();
+            web.Visible = false;
+            vidHost.Visible = true;
+            vidBar.Visible = true;
+            vBarShown = true;
+            vidHost.BringToFront();
+            vidBar.BringToFront();
+            vPaused = false; vDragging = false;
+            vBtnPlay.Text = "暂停";
+            vTimeLbl.Text = "00:00 / 00:00";
+            vSeekTb.Value = 0;
+            LayoutVideoBar();
+            vidHost.PerformLayout();
+            Application.DoEvents();
+            try { PicVaultSub.SubDiag.Sink = DiagLog; } catch { }
+            vidPlayer = new MpcGraphPlayer();
+            bool ok = vidPlayer.Open(full, vidHost.Handle, Math.Max(64, vidHost.ClientSize.Width), Math.Max(48, vidHost.ClientSize.Height));
+            try { File.WriteAllText(Path.Combine(dataDir, "video_last.log"), "ok=" + ok + " file=" + full + "\r\n" + vidPlayer.Log); } catch { }
+            DiagLog("vopen_trace after_open ok=" + ok + " " + MemStat());
+            if (!ok) { try { vidPlayer.Dispose(); } catch { } vidPlayer = null; VideoClose(false); return false; }
+            try { vidPlayer.SetVolume(-10000 + vVolTb.Value * 100); } catch { }
+            DiagLog("vopen_trace after_volume " + MemStat());
+            try { subOverlay = new PicVaultSub.SubtitleOverlay(this.Handle); } catch { subOverlay = null; }
+            DiagLog("vopen_trace after_overlay " + MemStat());
+            if (vidTimer == null) { vidTimer = new System.Windows.Forms.Timer(); vidTimer.Interval = 200; vidTimer.Tick += delegate { VidTick(); }; }
+            if (vidHoverTimer == null) { vidHoverTimer = new System.Windows.Forms.Timer(); vidHoverTimer.Interval = 120; vidHoverTimer.Tick += delegate { VidHoverTick(); }; }
+            vLastCursorPos = Cursor.Position;
+            vLastMouseMove = DateTime.Now;
+            vidTimer.Start();
+            vidHoverTimer.Start();
+            return true;
+        }
+
+        static int vtrace = 0;
+        void VidTick()
+        {
+            if (vidPlayer == null) return;
+            vtrace++; if (vtrace <= 6 || (vtrace & 31) == 1) DiagLog("vtick n=" + vtrace + " " + MemStat());
+            if (vtrace == 2) DiagLog("vtick before duration");
+            long d = vidPlayer.Duration(), p = vidPlayer.Position();
+            if (vtrace <= 3) DiagLog("vtick after dp d=" + d + " p=" + p);
+            if (d > 0)
+            {
+                if (!vDragging)
+                {
+                    int val = (int)Math.Max(0, Math.Min(10000, p * 10000 / d));
+                    if (vSeekTb.Value != val) vSeekTb.Value = val;
+                }
+                vTimeLbl.Text = FmtTime(p / 10000) + " / " + FmtTime(d / 10000);
+            }
+            else vTimeLbl.Text = "--:-- / --:--";
+            try
+            {
+                if (vidHost != null && vidHost.Visible && subOverlay != null)
+                {
+                    if (vtrace <= 3) DiagLog("vtick before sync");
+                    if (subOverlay.SyncTo(vidHost.Handle)) { if (vtrace <= 3) DiagLog("vtick before activeat"); var act = vidPlayer.Subs.ActiveAt(p); if (vtrace <= 3) DiagLog("vtick before render n=" + act.Count); subOverlay.Render(act); }
+                    if (vtrace <= 3) DiagLog("vtick done");
+                }
+            }
+            catch { }
+        }
+
+        void ShowSubMenu()
+        {
+            if (vidPlayer == null) return;
+            if (vSubMenu != null) { try { vSubMenu.Dispose(); } catch { } vSubMenu = null; }
+            ContextMenuStrip m = new ContextMenuStrip();
+            m.ShowImageMargin = false;
+            m.Font = new Font("Microsoft YaHei UI", 9f);
+            ToolStripMenuItem itOff = (ToolStripMenuItem)m.Items.Add("关闭字幕");
+            itOff.Checked = vidPlayer.CurrentSub < 0;
+            itOff.Click += delegate { ApplySubtitle(-1); };
+            if (vidPlayer.SubTracks.Count == 0) { ToolStripItem none = m.Items.Add("（无内嵌字幕）"); none.Enabled = false; }
+            for (int i = 0; i < vidPlayer.SubTracks.Count; i++)
+            {
+                int idx = i;
+                ToolStripMenuItem it = (ToolStripMenuItem)m.Items.Add(vidPlayer.SubLabel(i));
+                it.Enabled = vidPlayer.SubTracks[i].Text;
+                it.Checked = vidPlayer.CurrentSub == idx;
+                it.Click += delegate { ApplySubtitle(idx); };
+            }
+            vSubMenu = m;
+            try { m.Show(vBtnSub, new Point(0, -m.PreferredSize.Height)); } catch { }
+        }
+
+        void ApplySubtitle(int idx)
+        {
+            if (vidPlayer == null) return;
+            try { vidPlayer.SelectSubtitle(idx); } catch { }
+            try { if (subOverlay != null) subOverlay.Hide(); } catch { }
+        }
+
+
+        static string FmtTime(long ms)
+        {
+            if (ms < 0) ms = 0;
+            long s = ms / 1000;
+            long hh = s / 3600, mm = (s % 3600) / 60, ss = s % 60;
+            return (hh > 0 ? hh.ToString("00") + ":" : "") + mm.ToString("00") + ":" + ss.ToString("00");
+        }
+
+        void VidSeekTo()
+        {
+            if (vidPlayer == null) return;
+            long d = vidPlayer.Duration(); if (d <= 0) return;
+            vidPlayer.Seek(d * vSeekTb.Value / 10000);
+        }
+
+        void VidTogglePlay()
+        {
+            if (vidPlayer == null) return;
+            if (vPaused) { vidPlayer.Play(); vPaused = false; vBtnPlay.Text = "暂停"; }
+            else { vidPlayer.Pause(); vPaused = true; vBtnPlay.Text = "播放"; }
+        }
+
+        void VidToggleFull()
+        {
+            if (!vFull)
+            {
+                vPrevBorderStyle = FormBorderStyle; vPrevWindowState = WindowState; vPrevBounds = Bounds;
+                FormBorderStyle = FormBorderStyle.None;
+                WindowState = FormWindowState.Normal;
+                WindowState = FormWindowState.Maximized;
+                vFull = true;
+                if (vBtnFs != null) vBtnFs.Text = "退出全屏";
+            }
+            else
+            {
+                FormBorderStyle = vPrevBorderStyle;
+                WindowState = vPrevWindowState;
+                Bounds = vPrevBounds;
+                vFull = false;
+                if (vBtnFs != null) vBtnFs.Text = "全屏";
+            }
+            LayoutVideoBar();
+        }
+
+        void ShowVidBar(bool show)
+        {
+            if (vidBar == null) return;
+            if (vidBar.Visible == show) return;
+            vidBar.Visible = show;
+            vBarShown = show;
+            if (vidPlayer != null) vidPlayer.Resize(Math.Max(64, vidHost.ClientSize.Width), Math.Max(48, vidHost.ClientSize.Height));
+        }
+
+        void VidHoverTick()
+        {
+            if (vidHost == null || !vidHost.Visible) return;
+            Point cp = Cursor.Position;
+            if (cp != vLastCursorPos)
+            {
+                vLastCursorPos = cp;
+                vLastMouseMove = DateTime.Now;
+                ShowVidBar(true);
+            }
+            Rectangle br = vidBar.RectangleToScreen(vidBar.ClientRectangle);
+            if (br.Contains(cp))
+            {
+                vLastMouseMove = DateTime.Now;
+                if (!vidBar.Visible) ShowVidBar(true);
+                return;
+            }
+            if ((DateTime.Now - vLastMouseMove).TotalSeconds > 2.2 && vidBar.Visible) ShowVidBar(false);
+        }
+
+        void VideoClose(bool notify)
+        {
+            if (vidTimer != null) vidTimer.Stop();
+            if (vidHoverTimer != null) vidHoverTimer.Stop();
+            if (vidPlayer != null) { try { vidPlayer.Dispose(); } catch { } vidPlayer = null; }
+            if (subOverlay != null) { try { subOverlay.Dispose(); } catch { } subOverlay = null; }
+            if (vFull) VidToggleFull();
+            if (vidHost != null) vidHost.Visible = false;
+            if (vidBar != null) vidBar.Visible = false;
+            web.Visible = true;
+            vPaused = false; vDragging = false;
+            if (notify) { try { Send(new Dictionary<string, object> { { "ev", "videoClosed" } }); } catch { } }
+        }
+
+        /* ---------------- 视频缩略图磁盘缓存：cache\vthumbs\<md5>.jpg + .json ---------------- */
+        string VThumbBase(string srcId, string rel)
+        {
+            string dir = Path.Combine(cacheDir, "vthumbs");
+            try { Directory.CreateDirectory(dir); } catch { }
+            byte[] h;
+            using (System.Security.Cryptography.MD5 md5 = System.Security.Cryptography.MD5.Create())
+                h = md5.ComputeHash(Encoding.UTF8.GetBytes(srcId + "|" + rel));
+            StringBuilder sb = new StringBuilder();
+            foreach (byte b in h) sb.Append(b.ToString("x2"));
+            return Path.Combine(dir, sb.ToString());
+        }
+
+        void VThumbGet(string rid, Dictionary<string, object> msg)
+        {
+            try
+            {
+                string srcId = Convert.ToString(Get(msg, "srcId")), rel = Convert.ToString(Get(msg, "rel"));
+                string bas = VThumbBase(srcId, rel);
+                string jpg = bas + ".jpg", meta = bas + ".json";
+                if (!File.Exists(jpg)) { Reply(rid, new Dictionary<string, object> { { "ok", false } }); return; }
+                string thumb = "data:image/jpeg;base64," + Convert.ToBase64String(File.ReadAllBytes(jpg));
+                Dictionary<string, object> d = new Dictionary<string, object> { { "ok", true }, { "thumb", thumb } };
+                try
+                {
+                    Dictionary<string, object> mj = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(meta, Encoding.UTF8));
+                    if (mj != null) { foreach (string k in new string[] { "dur", "w", "h", "ratio" }) { object v; if (mj.TryGetValue(k, out v) && v != null) d[k] = v; } }
+                }
+                catch { }
+                Reply(rid, d);
+            }
+            catch (Exception ex) { Reply(rid, new Dictionary<string, object> { { "ok", false }, { "err", ex.Message } }); }
+        }
+
+        void VThumbSave(string rid, Dictionary<string, object> msg)
+        {
+            try
+            {
+                string srcId = Convert.ToString(Get(msg, "srcId")), rel = Convert.ToString(Get(msg, "rel"));
+                string thumb = Convert.ToString(Get(msg, "thumb"));
+                int p = thumb == null ? -1 : thumb.IndexOf(',');
+                if (p < 0) { Reply(rid, new Dictionary<string, object> { { "ok", false } }); return; }
+                byte[] bytes = Convert.FromBase64String(thumb.Substring(p + 1));
+                string bas = VThumbBase(srcId, rel);
+                File.WriteAllBytes(bas + ".jpg", bytes);
+                Dictionary<string, object> meta = new Dictionary<string, object>();
+                meta["dur"] = Get(msg, "dur"); meta["w"] = Get(msg, "w"); meta["h"] = Get(msg, "h"); meta["ratio"] = Get(msg, "ratio");
+                File.WriteAllText(bas + ".json", ser.Serialize(meta), Encoding.UTF8);
+                Reply(rid, new Dictionary<string, object> { { "ok", true } });
+            }
+            catch (Exception ex) { Reply(rid, new Dictionary<string, object> { { "ok", false }, { "err", ex.Message } }); }
+        }
+
+        /* 视频缩略图「先探测再抓帧」：
+         * 1) vthumbProbe：只让 splitter 读容器头（宽高 + 时长），不解码、不建渲染器、不占 GPU，毫秒~百毫秒级；
+         *    前端拿到宽高比后立刻按真实比例放占位卡。
+         * 2) vthumbGen：缓存未命中时，在主进程内用 MPC-BE 的 DirectShow 组件（EVR 硬解，回退老的软解 VR）抓一帧。
+         *    不再起 --vthumb 子进程（省掉每次进程启动 + DLL 重载的开销），所有抓帧在主进程内串行（单 worker）。 */
+        static readonly object vprobeGate = new object();
+        void VThumbProbe(string rid, Dictionary<string, object> msg)
+        {
+            try
+            {
+                string srcId = Convert.ToString(Get(msg, "srcId")), rel = Convert.ToString(Get(msg, "rel"));
+                string bas = VThumbBase(srcId, rel);
+                string jpg = bas + ".jpg", meta = bas + ".json";
+                if (File.Exists(jpg)) { VThumbGet(rid, msg); return; }
+                string full = FullOf(srcId, rel);
+                if (full == null || !File.Exists(full)) { Reply(rid, new Dictionary<string, object> { { "ok", false } }); return; }
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    Dictionary<string, object> res = new Dictionary<string, object> { { "ok", false } };
+                    try
+                    {
+                        int w = 0, h = 0; double dur = 0;
+                        bool ok;
+                        lock (vprobeGate) { ok = MpcGraphPlayer.Probe(full, out w, out h, out dur); }
+                        if (ok)
+                        {
+                            res["ok"] = true;
+                            if (dur > 0) res["dur"] = dur;
+                            if (w > 0 && h > 0) { res["w"] = w; res["h"] = h; res["ratio"] = (double)h / w; }
+                            try { if (MpcGraphPlayer.LastProbeRatio > 0) res["ratio"] = MpcGraphPlayer.LastProbeRatio; } catch { }
+                        }
+                        res["dbg"] = MpcGraphPlayer.LastProbeLog;
+                    }
+                    catch { }
+                    Reply(rid, res);
+                });
+            }
+            catch (Exception ex) { Reply(rid, new Dictionary<string, object> { { "ok", false }, { "err", ex.Message } }); }
+        }
+        // 主进程内抓帧：同一时刻只允许一个工作项真正建图/抓帧（MpcVideoThumb.Generate 内部还有 gate 锁 + 专用 STA 线程）
+        static readonly System.Threading.Semaphore vthumbSem = new System.Threading.Semaphore(1, 1);
+        void VThumbGen(string rid, Dictionary<string, object> msg)
+        {
+            try
+            {
+                string srcId = Convert.ToString(Get(msg, "srcId")), rel = Convert.ToString(Get(msg, "rel"));
+                string bas = VThumbBase(srcId, rel);
+                string jpg = bas + ".jpg", meta = bas + ".json";
+                if (File.Exists(jpg)) { VThumbGet(rid, msg); return; }
+                string full = FullOf(srcId, rel);
+                if (full == null || !File.Exists(full)) { Reply(rid, new Dictionary<string, object> { { "ok", false } }); return; }
+                DiagLog("vthumbGen start " + rel);
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    bool ok = false; string err = "";
+                    try
+                    {
+                        vthumbSem.WaitOne();
+                        try
+                        {
+                            if (!File.Exists(jpg))
+                            {
+                                // 在主进程内抓帧（不另起子进程）；一次只抓一个视频
+                                ok = MpcVideoThumb.Generate(full, jpg, meta);
+                                if (!ok) err = "gen_fail";
+                            }
+                            else ok = true;
+                        }
+                        finally { vthumbSem.Release(); }
+                    }
+                    catch (Exception ex) { err = ex.Message; }
+                    // 主进程内抓帧后立刻做一次压缩 GC + 终结器，把 DirectShow/EVR 的 RCW 与托管堆尽快还给系统
+                    try
+                    {
+                        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
+                        GC.WaitForPendingFinalizers();
+                        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
+                        GC.WaitForPendingFinalizers();
+                    }
+                    catch { }
+                    try
+                    {
+                        // 调试用：设置 PV_VTHUMB_LOG 环境变量时，把本次抓帧的管线日志追加到该文件
+                        string lp = Environment.GetEnvironmentVariable("PV_VTHUMB_LOG");
+                        if (!string.IsNullOrEmpty(lp))
+                            File.AppendAllText(lp, DateTime.Now.ToString("HH:mm:ss") + " ok=" + ok + " " + MpcVideoThumb.LastLog + "\r\n");
+                    }
+                    catch { }
+                    DiagLog("vthumbGen done ok=" + ok + " " + rel + " " + err);
+                    try
+                    {
+                        BeginInvoke(new Action(delegate
+                        {
+                            try
+                            {
+                                if (ok && File.Exists(jpg)) VThumbGet(rid, msg);
+                                else Reply(rid, new Dictionary<string, object> { { "ok", false }, { "err", err } });
+                            }
+                            catch { }
+                        }));
+                    }
+                    catch { }
+                });
+            }
+            catch (Exception ex) { Reply(rid, new Dictionary<string, object> { { "ok", false }, { "err", ex.Message } }); }
+        }
         void SaveUi(Dictionary<string, object> msg)
         {            object ui = Get(msg, "ui");
             Dictionary<string, object> d = ui as Dictionary<string, object>;
@@ -2011,8 +2675,33 @@ namespace PicVault
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
 
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            // 子进程模式：宿主抓帧工作进程（独立进程隔离内存与崩溃），抓完一帧即退
+            if (args != null && args.Length >= 4 && args[0] == "--vthumb")
+            {
+                bool vok = false;
+                try
+                {
+                    MpcGraphPlayer.FiltersDir = Path.Combine(Application.StartupPath, "mpcbe-filters");
+                    vok = MpcVideoThumb.Generate(args[1], args[2], args[3]);
+                }
+                catch { vok = false; }
+                try
+                {
+                    // 调试用：设置 PV_VTHUMB_LOG 环境变量时，把本次抓帧的管线日志追加到该文件
+                    string lp = Environment.GetEnvironmentVariable("PV_VTHUMB_LOG");
+                    if (!string.IsNullOrEmpty(lp))
+                    {
+                        double up = -1;
+                        try { up = (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalMilliseconds; } catch { }
+                        File.AppendAllText(lp, DateTime.Now.ToString("HH:mm:ss") + " ok=" + vok + " sinceStart=" + (int)up + "ms " + MpcVideoThumb.LastLog + "\r\n");
+                    }
+                }
+                catch { }
+                Environment.Exit(vok ? 0 : 1);
+                return;
+            }
             bool created;
             using (Mutex mutex = new Mutex(true, "Local\\PicVault_SingleInstance_v1", out created))
             {
@@ -2042,6 +2731,27 @@ namespace PicVault
                 }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += delegate(object s2, System.Threading.ThreadExceptionEventArgs e2)
+                {
+                    try
+                    {
+                        string dd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PicVault");
+                        Directory.CreateDirectory(dd);
+                        File.AppendAllText(Path.Combine(dd, "crash.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ThreadException: " + e2.Exception + "\r\n");
+                    }
+                    catch { }
+                };
+                AppDomain.CurrentDomain.UnhandledException += delegate(object s2, UnhandledExceptionEventArgs e2)
+                {
+                    try
+                    {
+                        string dd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PicVault");
+                        Directory.CreateDirectory(dd);
+                        File.AppendAllText(Path.Combine(dd, "crash.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " Unhandled: " + e2.ExceptionObject + "\r\n");
+                    }
+                    catch { }
+                };
                 Application.Run(new MainForm());
             }
         }

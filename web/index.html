@@ -839,6 +839,40 @@ body.resizing .sidebar,body.resizing .main{transition:none !important}
 .gi.sel img{filter:brightness(.94) saturate(1.05)}
 .gi.sel .cap{background:linear-gradient(180deg,transparent,rgba(127,29,29,.72))}
 
+/* ============ 视频卡片：胶片边框 + 时长 ============ */
+.gi.vid{background:#0c0d12}
+.gi.vid::before,.gi.vid::after{
+  content:"";position:absolute;top:0;bottom:0;width:14px;z-index:3;pointer-events:none;
+  background-color:#0b0c10;
+  background-image:repeating-linear-gradient(to bottom,#eef0f4 0 6px,transparent 6px 15px);
+  background-size:7px 15px;background-position:center top;background-repeat:repeat-y;
+}
+.gi.vid::before{left:0}
+.gi.vid::after{right:0}
+.gi.vid img{border-radius:0}
+.gi.vid .cap{padding-left:20px;padding-right:20px}
+.gi .vdur{
+  position:absolute;left:18px;bottom:8px;z-index:4;
+  padding:2px 6px;border-radius:5px;
+  background:rgba(0,0,0,.68);color:#fff;font-size:11px;line-height:1.35;
+  font-variant-numeric:tabular-nums;pointer-events:none;
+  text-shadow:0 1px 2px rgba(0,0,0,.5);
+}
+/* 还没抓到缩略图时的视频占位：暗底胶片边 + 中间一个播放三角，抓到了就隐藏 */
+.gi.vid .vph{
+  position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;pointer-events:none;
+}
+.gi.vid .vph::before{
+  content:'';width:38px;height:38px;border-radius:50%;
+  background:rgba(255,255,255,.10);border:1.5px solid rgba(255,255,255,.42);
+  box-shadow:0 2px 12px rgba(0,0,0,.4);
+}
+.gi.vid .vph::after{
+  content:'';position:absolute;margin-left:4px;
+  border-left:12px solid rgba(255,255,255,.80);border-top:8px solid transparent;border-bottom:8px solid transparent;
+}
+.gi.vid.hasthumb .vph{display:none}
+
 /* ============ 框选矩形 ============ */
 #marquee{
   position:fixed;border:1px solid #6d61ea;background:rgba(109,97,234,.14);
@@ -1418,6 +1452,15 @@ return v}();"object"===typeof module?module.exports=fx:window.fx=fx;
    ========================================================= */
 
 const IMG_RE = /\.(jpe?g|png|gif|webp|avif|bmp|svg)$/i;
+const VIDEO_RE = /\.(mp4|m4v|mkv|mk3d|webm|avi|mov|qt|wmv|asf|flv|f4v|ts|m2ts|mts|mpg|mpeg|mpe|mpv|m2v|vob|3gp|3g2|ogm|ogv|rm|rmvb|divx|amv|mxf|wtv|dvr-ms|evo|dat)$/i;
+function isVideoName(n) { return VIDEO_RE.test(n || ''); }
+function fmtDur(sec) {
+  if (!isFinite(sec) || sec < 0) return '';
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  const p = v => (v < 10 ? '0' + v : '' + v);
+  return (h > 0 ? h + ':' : '') + p(m) + ':' + p(s);
+}
 const ROW = 4, GAP = 4;
 const BATCH = 48;
 const STORE_KEY = 'picvault:v1';
@@ -1469,7 +1512,8 @@ function nvItem(src, f) {
     preview: null,          // 超大图的 2048px 优化预览（宿主生成）
     huge: false,
     file: null,
-    url: 'https://' + src.host + '/' + urlPath
+    url: 'https://' + src.host + '/' + urlPath,
+    video: VIDEO_RE.test(name)
   };
 }
 
@@ -1668,6 +1712,7 @@ function nvChunk(d) {
 
 function nvThumb(d) {
   if (!d || !d.srcId) return;
+  if (d.video) { const iv = itemIndex.get(d.srcId + '|' + d.rel); if (iv) iv.video = true; return; }
   const it = itemIndex.get(d.srcId + '|' + d.rel);
   if (!it) return;
   const first = !it.thumb;
@@ -1737,6 +1782,7 @@ function nvOnMessage(d) {
       toast('小抄丢掉啦～' + (d.count || 0) + ' 张，人家会重新记住的♡');
       break;
     case 'revealed': break;
+    case 'videoClosed': document.body.classList.remove('video-on'); break;
   }
 }
 
@@ -2757,6 +2803,12 @@ function enqueueThumb(item) {
   if (!item || item.thumb || item.thumbState !== 0) return;
   item.thumbState = 1;
   item._thumbAt = Date.now();
+  if (item.video || isVideoName(item.name)) {   // 视频：前端用 <video> 截帧 + 读时长
+    item.video = true;
+    videoThumbQueue.push(item);
+    pumpVideoThumbs();
+    return;
+  }
   if (NATIVE) {                 // 按需：前端请求哪张，宿主生成哪张
     nvThumbQueue.push(item);
     pumpNvThumb();
@@ -2784,6 +2836,200 @@ function pumpNvThumb() {
   }
 }
 
+/* ---------- 视频缩略图 / 时长 ----------
+ * 第 1 阶段（很轻）：查磁盘缓存 → 未命中时让宿主只读容器头，拿到宽高 + 时长，立刻按真实比例出占位卡；
+ * 第 2 阶段（主进程内串行）：宿主用 MPC-BE 的 DirectShow 组件抓一帧（5% 处），抓到了再替换占位图。
+ * 不再为每个视频起子进程，也不在 WebView2 里建 <video>。 */
+const videoThumbQueue = [];
+let videoThumbRunning = 0;
+const VIDEO_THUMB_CONC = 10;   // 探测只读容器头、不占 GPU，可以多发几个在途
+const videoGenQueue = [];      // 抓帧队列：交给宿主主进程内逐个抓
+let videoGenRunning = 0;
+const VIDEO_GEN_CONC = 2;      // 宿主同一时刻只抓一个，前端在途略多一个让下一个请求提前排好
+
+function applyVideoThumb(it) {
+  try {
+    const c = it._card;
+    if (c) {
+      const img = c.querySelector('img');
+      if (it.thumb) {
+        if (img) { img.src = it.thumb; img.style.visibility = 'visible'; }
+        c.classList.add('hasthumb');
+      }
+      if (it.ratio) c.dataset.ratio = it.ratio;
+      // 视频卡高度必须跟 grid span 用同一套比例：占位图是 1×1 透明 gif，不锁 aspect-ratio 的话 img 会被撑成正方形（高 = 宽），超出卡片行区压到下一张卡上
+      if (img) img.style.aspectRatio = '1 / ' + (parseFloat(c.dataset.ratio) || 1.4);
+      if (it.ratio) applySpan(c);
+      const vd = c.querySelector('.vdur');
+      if (vd && it.dur) vd.textContent = fmtDur(it.dur);
+    }
+  } catch (e) { }
+}
+function videoCardRefresh(it) {
+  const bi = listIndex.get(it.id);
+  if (bi != null) buildPending(bi, it); else if (it._idx != null) buildPending(it._idx, it);
+}
+
+function pumpVideoThumbs() {
+  while (videoThumbRunning < VIDEO_THUMB_CONC && videoThumbQueue.length) {
+    const it = videoThumbQueue.shift();
+    if (!it) continue;
+    if (it.thumb) { it.thumbState = 3; continue; }
+    videoThumbRunning++;
+    (function (it) {
+      // 先查磁盘缓存；命中就直接用
+      const cacheP = (NATIVE && it.srcId) ? nvSend('vthumbGet', { srcId: it.srcId, rel: it.path }).then(function (r) { return r && r.ok && r.thumb ? r : null; }, function () { return null; }) : Promise.resolve(null);
+      cacheP.then(function (r) {
+        if (r) {
+          it.thumb = r.thumb; it.thumbState = 3;
+          if (r.dur) it.dur = r.dur;
+          // ratio 统一是「高 / 宽」；旧缓存里 meta 的 ratio 是宽高比，一律用 w/h 重算
+          if (r.w && r.h) { it.w = r.w; it.h = r.h; it.ratio = r.h / r.w; }
+          else if (r.ratio) it.ratio = r.ratio;
+          applyVideoThumb(it);
+          videoCardRefresh(it);
+          videoThumbRunning--;
+          pumpVideoThumbs();
+          return;
+        }
+        if (!(NATIVE && it.srcId)) { it.thumbState = 4; applyVideoThumb(it); videoCardRefresh(it); videoThumbRunning--; pumpVideoThumbs(); return; }
+        // 缓存未命中：先让宿主轻量探测宽高 + 时长（只读容器头，毫秒级），拿到后立刻出占位卡
+        nvSend('vthumbProbe', { srcId: it.srcId, rel: it.path }).then(function (p) { return (p && p.ok) ? p : null; }, function () { return null; }).then(function (p) {
+          try {
+            if (p) {
+              if (p.dur) it.dur = p.dur;
+              if (p.w && p.h) { it.w = p.w; it.h = p.h; it.ratio = p.h / p.w; }
+              if (p.ratio) it.ratio = p.ratio;   // 显示宽高比（变形视频）
+            }
+          } catch (e) { }
+          applyVideoThumb(it);
+          videoCardRefresh(it);
+          videoThumbRunning--;
+          pumpVideoThumbs();
+          // 抓帧放进第 2 阶段：宿主主进程内串行抓（同一时刻只抓一个）
+          if (p && !it.thumb) { videoGenQueue.push(it); pumpVideoGen(); }
+        });
+      });
+    })(it);
+  }
+}
+
+function pumpVideoGen() {
+  while (videoGenRunning < VIDEO_GEN_CONC && videoGenQueue.length) {
+    const it = videoGenQueue.shift();
+    if (!it) continue;
+    if (it.thumb || it.thumbState === 3) continue;
+    videoGenRunning++;
+    (function (it) {
+      nvSend('vthumbGen', { srcId: it.srcId, rel: it.path }).then(function (r2) {
+        if (r2 && r2.ok && r2.thumb) {
+          it.thumb = r2.thumb; it.thumbState = 3;
+          if (r2.dur) it.dur = r2.dur;
+          if (r2.w && r2.h) { it.w = r2.w; it.h = r2.h; it.ratio = r2.h / r2.w; }
+          else if (r2.ratio) it.ratio = r2.ratio;
+        } else { it.thumbState = 4; }
+        applyVideoThumb(it);
+        videoCardRefresh(it);
+        videoGenRunning--;
+        pumpVideoGen();
+      }, function () {
+        it.thumbState = 4; applyVideoThumb(it); videoCardRefresh(it);
+        videoGenRunning--;
+        pumpVideoGen();
+      });
+    })(it);
+  }
+}
+function makeVideoThumb(it) {
+  return new Promise(function (resolve) {
+    let done = false;
+    function fin() { if (done) return; done = true; resolve(); }
+    try {
+      const v = document.createElement('video');
+      v.preload = 'auto';
+      v.muted = true;
+      v.playsInline = true;
+      let finished = false, grabbed = false, bestThumb = null, seekStarted = false, attempt = 0;
+      let cands = [];
+      function finish() {
+        if (finished) return; finished = true; clearTimeout(timer);
+        try { v.removeAttribute('src'); v.load(); } catch (e) { }
+        fin();
+      }
+      const timer = setTimeout(function () {
+        if (bestThumb) { it.thumb = bestThumb; it.thumbState = 3; } else it.thumbState = 4;
+        finish();
+      }, 12000);
+      function next() {
+        if (finished) return;
+        if (attempt < cands.length) { try { v.currentTime = cands[attempt++]; return; } catch (e) { } }
+        // 候选帧都试完仍是黑帧（或取不到）：停止，用已抓到的黑帧兜底
+        if (bestThumb) { it.thumb = bestThumb; it.thumbState = 3; } else it.thumbState = 4;
+        finish();
+      }
+      function drawAndCheck() {
+        if (finished || grabbed) return;
+        try {
+          if (!v.videoWidth) { next(); return; }
+          grabbed = true;
+          // 与图片缩略图同规格：最长边 ≤ 560（小图不放大）
+          const sc = Math.min(1, 560 / Math.max(v.videoWidth, v.videoHeight));
+          const cw = Math.max(1, Math.round(v.videoWidth * sc)), ch = Math.max(1, Math.round(v.videoHeight * sc));
+          const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+          c.getContext('2d').drawImage(v, 0, 0, cw, ch);
+          const url = c.toDataURL('image/jpeg', 0.72);
+          if (!bestThumb) bestThumb = url;
+          // 黑帧判断：缩到 32×32 统计亮度（平均亮度很低 或 亮像素极少 → 视为黑帧）
+          const S = 32;
+          const bc = document.createElement('canvas'); bc.width = S; bc.height = S;
+          const bx = bc.getContext('2d'); bx.drawImage(v, 0, 0, S, S);
+          let data = null;
+          try { data = bx.getImageData(0, 0, S, S).data; } catch (e) { data = null; }
+          let isBlack = false;
+          if (data) {
+            let sum = 0, bright = 0; const n = data.length / 4;
+            for (let k = 0; k < data.length; k += 4) {
+              const lum = 0.299 * data[k] + 0.587 * data[k + 1] + 0.114 * data[k + 2];
+              sum += lum; if (lum > 24) bright++;
+            }
+            isBlack = ((sum / n) < 6) || ((bright / n) < 0.02);
+            it._thumbLum = Math.round(sum / n);
+          }
+          grabbed = false;
+          if (isBlack) { next(); return; }
+          it.thumb = url; it.thumbState = 3;
+          finish();
+        } catch (e) { grabbed = false; next(); }
+      }
+      v.onerror = function () {
+        if (finished) return;
+        if (bestThumb) { it.thumb = bestThumb; it.thumbState = 3; } else it.thumbState = 4;
+        finish();
+      };
+      v.onloadedmetadata = function () {
+        try {
+          if (isFinite(v.duration) && v.duration > 0) it.dur = v.duration;
+          if (v.videoWidth && v.videoHeight) { it.w = v.videoWidth; it.h = v.videoHeight; it.ratio = v.videoHeight / v.videoWidth; }
+          const D = it.dur || 0;
+          if (D > 0.3) {
+            cands = [Math.min(D * 0.05, 3), Math.min(D * 0.15, 8), Math.min(D * 0.3, 15), Math.min(D * 0.5, 25)]
+              .filter(function (tt) { return tt > 0.01 && tt < D - 0.05; });
+          }
+          if (cands.length) { seekStarted = true; attempt = 1; try { v.currentTime = cands[0]; } catch (e) { } }
+        } catch (e) { }
+      };
+      v.onloadeddata = function () { if (!seekStarted && v.readyState >= 2) drawAndCheck(); };
+      v.onseeked = function () { if (seekStarted && !finished) drawAndCheck(); };
+      v.src = it.url;
+    } catch (e) { it.thumbState = 4; fin(); }
+  }).then(function () {
+    if (!it.thumb) it.thumbState = 4;
+    applyVideoThumb(it);
+    const bi = listIndex.get(it.id);
+    if (bi != null) buildPending(bi, it);
+    else if (it._idx != null) buildPending(it._idx, it);
+  });
+}
 function pumpThumbs() {
   while (thumbRunning < THUMB_CONC && thumbQueue.length) {
     const item = thumbQueue.shift();
@@ -2997,6 +3243,7 @@ const empty = $('#empty');
 const LOOKAHEAD = 24;
 let renderPos = 0;          // 已入队（生成中）的索引
 let insertPos = 0;          // 已插入 DOM 的索引
+let prefetchBudget = 0;     // 本次触发允许预取到的索引（窗口滑动时由 requestMore 续上）
 const pendingCards = new Map();   // idx -> 已就绪待插入的卡片
 
 function clearGrid() {
@@ -3004,12 +3251,20 @@ function clearGrid() {
   state.shown = 0;
   renderPos = 0;
   insertPos = 0;
+  prefetchBudget = 0;
+  requestMoreDirty = false;
   pendingCards.clear();
+  // 视频缩略图：旧队列作废，排队中的视频恢复为可重新入队（否则切视图后要等看门狗 20s 逐个放行）
+  for (const it of videoThumbQueue) { if (!it.thumb && it.thumbState === 1) it.thumbState = 0; }
+  videoThumbQueue.length = 0;
+  for (const it of videoGenQueue) { if (!it.thumb && it.thumbState === 1) it.thumbState = 0; }
+  videoGenQueue.length = 0;
 }
 
 function makeCard(item, idx) {
+  const isVid = !!item.video;
   const el = document.createElement('div');
-  el.className = 'gi' + (state.fav.has(item.id) ? ' fav' : '') + (item.thumbState === 4 ? ' thumb-fail' : '') + (state.sel.has(item.id) ? ' sel' : '');
+  el.className = 'gi' + (isVid ? ' vid' + (item.thumb ? ' hasthumb' : '') : '') + (state.fav.has(item.id) ? ' fav' : '') + (item.thumbState === 4 && !isVid ? ' thumb-fail' : '') + (state.sel.has(item.id) ? ' sel' : '');
   el.dataset.idx = idx;
   el.dataset.ratio = item.ratio || 1.4;
   el.style.animationDelay = Math.min(idx % 8, 8) * 18 + 'ms';
@@ -3020,6 +3275,7 @@ function makeCard(item, idx) {
   img.decoding = 'async';
   img.src = item.thumb || BLANK;
   img.alt = item.name;
+  if (isVid) img.style.aspectRatio = '1 / ' + (item.ratio || 1.4);   // 没出图前用探测到的真实比例撑好占位卡
   img.style.visibility = item.thumb ? 'visible' : 'hidden';
   if (item.thumb && item.ratio) el.dataset.ratio = item.ratio;
   img.addEventListener('error', () => { img.style.minHeight = '120px'; }, { once: true });
@@ -3042,7 +3298,7 @@ function makeCard(item, idx) {
   const acts = document.createElement('div');
   acts.className = 'acts';
   acts.innerHTML =
-    '<button class="pill" data-act="zoom">查看大图</button>' +
+    '<button class="pill" data-act="zoom">' + (isVid ? '播放' : '查看大图') + '</button>' +
     '<button class="pill icon ' + (state.fav.has(item.id) ? 'on' : '') + '" data-act="fav" title="收藏">' +
     '<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.6l2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8L6.6 20l1-6L3.3 10l6-.9z"/></svg></button>' +
     '<button class="pill icon" data-act="copy" title="复制路径">' +
@@ -3051,6 +3307,16 @@ function makeCard(item, idx) {
   el.appendChild(img);
   el.appendChild(cap);
   el.appendChild(acts);
+  if (isVid) {
+    const vd = document.createElement('span');
+    vd.className = 'vdur';
+    vd.textContent = item.dur ? fmtDur(item.dur) : '--:--';
+    el.appendChild(vd);
+    // 还没抓到缩略图时的占位：中间一个播放三角（CSS 画），抓到图后 .hasthumb 自动隐藏
+    const vph = document.createElement('span');
+    vph.className = 'vph';
+    el.appendChild(vph);
+  }
   const cb = document.createElement('div');
   cb.className = 'cb';
   cb.title = '选择';
@@ -3095,23 +3361,36 @@ function flushPending() {
     if (insertPos >= total) progressDone();
   }
   // 内容还不够高就继续往后预取
-  if (sentinelInView()) requestMore();
+  if (sentinelInView()) requestMore(true);
+  else if (renderPos < prefetchBudget) requestMore(false);   // 本批还没排完，继续把预算内的条目入队
 }
 
-function requestMore() {
-  const list = state.list;
-  const target = Math.min(list.length, insertPos + LOOKAHEAD);
-  let queued = 0;
-  while (renderPos < target) {
-    const idx = renderPos++;
-    const item = list[idx];
-    if (!item) break;
-    item._idx = idx;
-    if (item.thumb) buildPending(idx, item);
-    else enqueueThumb(item);        // 就绪后由 pumpThumbs 回调 buildPending
-    queued++;
-  }
-  if (!queued && insertPos >= list.length) progressDone();
+let requestMoreBusy = false;
+let requestMoreDirty = false;     // 管线执行期间又收到「延长预取预算」的请求
+/* extend=true：来自刷新/滚动触发的请求，把预取预算延伸到「已插入位置 + LOOKAHEAD」；
+ * 缩略图完成回调里只按已有预算续队，不无限向后扩张，避免远离视口时把整张大列表都生成一遍。 */
+function requestMore(extend) {
+  if (requestMoreBusy) { if (extend !== false) requestMoreDirty = true; return; }   // buildPending 会同步调 flushPending，避免递归重入
+  requestMoreBusy = true;
+  try {
+    let doExtend = extend !== false;
+    while (true) {
+      const list = state.list;
+      if (doExtend) prefetchBudget = Math.max(prefetchBudget, Math.min(list.length, insertPos + LOOKAHEAD));
+      while (renderPos < prefetchBudget) {
+        const idx = renderPos++;
+        const item = list[idx];
+        if (!item) break;
+        item._idx = idx;
+        // 视频与图片同一策略：缩略图就绪后才把卡片排进瀑布流（不提前占位）
+        if (item.thumb || item.thumbState === 4) buildPending(idx, item);   // 已有图 / 已判定失败直接出卡
+        else enqueueThumb(item);        // 就绪后回调 buildPending
+      }
+      if (requestMoreDirty) { requestMoreDirty = false; doExtend = true; continue; }
+      break;
+    }
+  } finally { requestMoreBusy = false; }
+  if (insertPos >= state.list.length) progressDone();
   queueSbar();
 }
 
@@ -3122,6 +3401,7 @@ function thumbWatchdog() {
   const it = list[insertPos];
   if (!it) return;
   if (it.thumb) { buildPending(insertPos, it); return; }
+  if (it.thumbState === 0 && !it._thumbAt) return;   // 还没进入预取窗口（视口下方内容已足够）：等滚动触发的 requestMore，而不是这里逐个拉
   const age = Date.now() - (it._thumbAt || 0);
   if (it.thumbState === 1 && age < 20000) return;      // 还在正常排队/在途
   if (it.thumbState === 2 && age < 60000) return;      // 浏览器端解码中
@@ -3179,6 +3459,7 @@ function refreshPartial(firstChanged) {
   insertPos = Math.min(insertPos, cut);
   state.shown = insertPos;
   renderPos = insertPos;
+  prefetchBudget = insertPos;
   requestMore();                            // 从 cut 开始补齐，requestMore 会重新分配 _idx
   // 删除后内容瞬间变矮，浏览器会把 scrollTop 夹到 0 —— 重新填上后恢复原来的滚动位置
   if (prevTop > 0) {
@@ -3433,6 +3714,24 @@ if (window.ResizeObserver) new ResizeObserver(queueSbar).observe(stage);
   });
 })();
 
+/* 点击卡片/查看按钮：视频 → 内嵌 MPC-BE 播放；图片 → 灯箱 */
+function openItem(idx) {
+  const it = state.list[idx];
+  if (!it) return;
+  if (it.video) { playVideo(it); return; }
+  openLightbox(idx);
+}
+function playVideo(it) {
+  if (!NATIVE) { toast('网页版没法内嵌播放器啦～去桌面版嘛'); return; }
+  document.body.classList.add('video-on');
+  nvSend('videoPlay', { srcId: it.srcId, rel: it.path }).then(r => {
+    if (!r || !r.ok) {
+      document.body.classList.remove('video-on');
+      toast('播放器没打开呢…' + ((r && r.err) || ''), 'warn');
+    }
+  });
+}
+
 /* 卡片交互 */
 let dragClickSuppress = 0;
 grid.addEventListener('click', e => {
@@ -3451,9 +3750,9 @@ grid.addEventListener('click', e => {
     return;
   }
 
-  if (!btn) { openLightbox(idx); return; }
+  if (!btn) { openItem(idx); return; }
   const act = btn.dataset.act;
-  if (act === 'zoom') openLightbox(idx);
+  if (act === 'zoom') openItem(idx);
   if (act === 'copy') { copyText(item.path); }
   if (act === 'fav') { toggleFav(item); btn.classList.toggle('on', state.fav.has(item.id)); card.classList.toggle('fav', state.fav.has(item.id)); }
 });
@@ -5370,4 +5669,3 @@ window.addEventListener('beforeunload', () => { try { revokeAll(); } catch (_) {
 </script>
 </body>
 </html>
-

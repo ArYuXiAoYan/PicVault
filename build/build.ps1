@@ -1,13 +1,18 @@
 #requires -Version 5.1
 <#
   PicVault 构建脚本
-  用法： powershell -ExecutionPolicy Bypass -File build\build.ps1 [-Version 1.0.0]
+  用法： powershell -ExecutionPolicy Bypass -File build\build.ps1 [-Version 1.3.0]
   产物： dist\PicVault.exe（含依赖 DLL）
-         release\PicVault-<版本>-win64.zip
+         release\PicVault-<版本>-win64.zip（含 exe、依赖 DLL、mpcbe-filters\、README）
+
+  需要：
+    · .NET Framework 4.x 的 csc.exe（Windows 自带）
+    · lib\DirectShowLib.dll（仓库自带）
+    · dist\mpcbe-filters\ 下 18 个 MPC-BE 滤镜 .ax（可直接从 release 的 zip 解压得到）
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.2.2",
+    [string]$Version = "1.3.0",
     [switch]$SkipZip
 )
 
@@ -27,6 +32,7 @@ $cscCandidates = @(
 $csc = $cscCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $csc) { Fail "找不到 csc.exe，需要 .NET Framework 4.x" }
 Write-Host "    $csc"
+$fx = Split-Path -Parent $csc
 
 # ---------- 2. WebView2 SDK ----------
 Step "准备 WebView2 SDK"
@@ -54,40 +60,80 @@ if ($missing) {
     Write-Host "    已存在，跳过下载"
 }
 
-# ---------- 3. 编译 ----------
+$dslib = Join-Path $repo 'lib\DirectShowLib.dll'
+if (-not (Test-Path $dslib)) { Fail "缺少 lib\DirectShowLib.dll" }
+
+# ---------- 3. 编译（在 ASCII 临时目录里编译，避免中文路径让 csc 报 CS2021） ----------
 Step "编译 dist\PicVault.exe"
 $dist = Join-Path $repo 'dist'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
-$csArgs = @(
-    '/target:winexe'
-    "/out:$dist\PicVault.exe"
-    "/resource:$repo\web\index.html,index.html"
-    "/resource:$repo\src\app.ico,app.ico"
-    "/win32icon:$repo\src\app.ico"
-    '/optimize+'
-    '/r:System.dll'
-    '/r:System.Core.dll'
-    '/r:System.Windows.Forms.dll'
-    '/r:System.Drawing.dll'
-    '/r:System.Web.Extensions.dll'
-    '/r:System.Management.dll'
-    '/r:System.Xaml.dll'
-    '/r:PresentationCore.dll'
-    '/r:WindowsBase.dll'
-    "/r:$vendor\Microsoft.Web.WebView2.Core.dll"
-    "/r:$vendor\Microsoft.Web.WebView2.WinForms.dll"
-    "$repo\src\PicVaultNative.cs"
-)
-& $csc @csArgs
-if ($LASTEXITCODE -ne 0) { Fail "编译失败" }
+
+$work = Join-Path $env:TEMP ("pvbuild_" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $work | Out-Null
+try {
+    Copy-Item (Join-Path $repo 'src\PicVaultNative.cs') (Join-Path $work 'PicVaultNative.cs') -Force
+    Copy-Item (Join-Path $repo 'src\MpcPlayer.cs')      (Join-Path $work 'MpcPlayer.cs') -Force
+    Copy-Item (Join-Path $repo 'src\SubtitleSupport.cs') (Join-Path $work 'SubtitleSupport.cs') -Force
+    Copy-Item (Join-Path $repo 'src\app.ico')           (Join-Path $work 'app.ico') -Force
+    Copy-Item (Join-Path $repo 'web\index.html')        (Join-Path $work 'index.html') -Force
+    foreach ($f in $need) { Copy-Item (Join-Path $vendor $f) (Join-Path $work $f) -Force }
+    Copy-Item $dslib (Join-Path $work 'DirectShowLib.dll') -Force
+
+    $csArgs = @(
+        '/nologo'
+        '/target:winexe'
+        '/platform:x64'
+        '/optimize+'
+        '/out:PicVault.exe'
+        '/win32icon:app.ico'
+        '/res:index.html,index.html'
+        '/res:app.ico,app.ico'
+        '/r:DirectShowLib.dll'
+        '/r:Microsoft.Web.WebView2.Core.dll'
+        '/r:Microsoft.Web.WebView2.WinForms.dll'
+        "/r:$fx\System.dll"
+        "/r:$fx\System.Core.dll"
+        "/r:$fx\System.Drawing.dll"
+        "/r:$fx\System.Windows.Forms.dll"
+        "/r:$fx\System.Management.dll"
+        "/r:$fx\System.Xml.dll"
+        "/r:$fx\System.IO.Compression.dll"
+        "/r:$fx\System.IO.Compression.FileSystem.dll"
+        "/r:$fx\System.Net.Http.dll"
+        "/r:$fx\Microsoft.VisualBasic.dll"
+        "/r:$fx\WPF\PresentationCore.dll"
+        "/r:$fx\WPF\WindowsBase.dll"
+        "/r:$fx\WPF\PresentationFramework.dll"
+        "/r:$fx\System.Xaml.dll"
+        'PicVaultNative.cs'
+        'MpcPlayer.cs'
+        'SubtitleSupport.cs'
+    )
+    Push-Location $work
+    try { & $csc @csArgs } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { Fail "编译失败" }
+    Copy-Item (Join-Path $work 'PicVault.exe') (Join-Path $dist 'PicVault.exe') -Force
+} finally {
+    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 $need | ForEach-Object { Copy-Item (Join-Path $vendor $_) $dist -Force }
-$exe = Get-Item "$dist\PicVault.exe"
+Copy-Item $dslib (Join-Path $dist 'DirectShowLib.dll') -Force
+$oldWeb = Join-Path $dist 'web'
+if (Test-Path $oldWeb) { Remove-Item $oldWeb -Recurse -Force }
+$exe = Get-Item (Join-Path $dist 'PicVault.exe')
 Write-Host ("    PicVault.exe {0:N0} 字节" -f $exe.Length)
 
 # ---------- 4. 打包 ----------
 if (-not $SkipZip) {
     Step "打包 release"
+    $filters = Join-Path $dist 'mpcbe-filters'
+    $axs = @()
+    if (Test-Path $filters) { $axs = @(Get-ChildItem $filters -Filter *.ax -File) }
+    if ($axs.Count -ne 18) {
+        Fail "dist\mpcbe-filters 里应有 18 个 .ax（当前 $($axs.Count) 个）。可从已有 release 包解压得到。"
+    }
+
     $rel = Join-Path $repo 'release'
     New-Item -ItemType Directory -Force -Path $rel | Out-Null
     $zip = Join-Path $rel "PicVault-$Version-win64.zip"
@@ -97,18 +143,22 @@ if (-not $SkipZip) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $fs = [System.IO.File]::Open($zip, [System.IO.FileMode]::Create)
     $ar = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create)
-    foreach ($f in (Get-ChildItem $dist -File)) {
-        $e = $ar.CreateEntry("PicVault/" + $f.Name, [System.IO.Compression.CompressionLevel]::Optimal)
+    function Add-File($path, $entryName) {
+        $e = $ar.CreateEntry($entryName, [System.IO.Compression.CompressionLevel]::Optimal)
         $s = $e.Open()
-        $b = [IO.File]::ReadAllBytes($f.FullName)
+        $b = [IO.File]::ReadAllBytes($path)
         $s.Write($b, 0, $b.Length)
         $s.Dispose()
     }
-    $readme = Join-Path $repo 'README.md'
-    if (Test-Path $readme) {
-        $e = $ar.CreateEntry("PicVault/README.md", [System.IO.Compression.CompressionLevel]::Optimal)
-        $s = $e.Open(); $b = [IO.File]::ReadAllBytes($readme); $s.Write($b, 0, $b.Length); $s.Dispose()
+    foreach ($f in (Get-ChildItem $dist -File)) {
+        if ($f.Name -like '*.pdb') { continue }
+        Add-File $f.FullName ("PicVault/" + $f.Name)
     }
+    foreach ($ax in $axs) {
+        Add-File $ax.FullName ("PicVault/mpcbe-filters/" + $ax.Name)
+    }
+    $readme = Join-Path $repo 'README.md'
+    if (Test-Path $readme) { Add-File $readme 'PicVault/README.md' }
     $ar.Dispose(); $fs.Dispose()
     Write-Host ("    {0} ({1:N0} 字节)" -f (Split-Path $zip -Leaf), (Get-Item $zip).Length)
 }
