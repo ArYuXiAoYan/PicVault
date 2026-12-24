@@ -3679,6 +3679,9 @@ async function doDelete(items, from) {
     state.sources.forEach(s => { s.items = s.items.filter(it => !isGone(it)); });
     state.sel.forEach(id => { const it = itemIndex.get(id); if (it && isGone(it)) state.sel.delete(id); });
     rebuildItems();
+    // 已删除的项不能再留在选择集里；同步底部批量工具栏：计数更新为剩余选择数，全部删完时自动收起
+    state.sel.forEach(id => { if (!itemIndex.has(id)) state.sel.delete(id); });
+    syncBulkBar();
     if (firstChanged < 0) refresh(false);     // 删掉的不在当前视图里：照常整表刷新
     else refreshPartial(firstChanged);        // 保留删除位置之前的卡片和滚动位置，只重建下半部分
     updateStats();

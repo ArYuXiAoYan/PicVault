@@ -7,7 +7,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.2.2",
+    [string]$Version = "1.2.3",
     [switch]$SkipZip
 )
 
@@ -26,6 +26,7 @@ $cscCandidates = @(
 )
 $csc = $cscCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $csc) { Fail "找不到 csc.exe，需要 .NET Framework 4.x" }
+$fx = Split-Path -Parent $csc
 Write-Host "    $csc"
 
 # ---------- 2. WebView2 SDK ----------
@@ -71,9 +72,10 @@ $csArgs = @(
     '/r:System.Drawing.dll'
     '/r:System.Web.Extensions.dll'
     '/r:System.Management.dll'
+    '/r:Microsoft.VisualBasic.dll'
     '/r:System.Xaml.dll'
-    '/r:PresentationCore.dll'
-    '/r:WindowsBase.dll'
+    "/r:$fx\WPF\PresentationCore.dll"
+    "/r:$fx\WPF\WindowsBase.dll"
     "/r:$vendor\Microsoft.Web.WebView2.Core.dll"
     "/r:$vendor\Microsoft.Web.WebView2.WinForms.dll"
     "$repo\src\PicVaultNative.cs"
