@@ -1,3 +1,21 @@
+// PicVault · 本地图片库 —— 宿主主程序（窗口、扫描、缩略图、持久化、视频播放栏）
+// Copyright (C) 2026 AsirSkir (https://github.com/ArYuXiAoYan)  SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//
+// 本程序运行时动态加载随包附带的 MPC-BE（GPLv3）滤镜，第三方组件声明见仓库根目录 NOTICE.md。
+
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;

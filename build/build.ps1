@@ -3,7 +3,7 @@
   PicVault 构建脚本
   用法： powershell -ExecutionPolicy Bypass -File build\build.ps1 [-Version 1.3.0]
   产物： dist\PicVault.exe（含依赖 DLL）
-         release\PicVault-<版本>-win64.zip（含 exe、依赖 DLL、mpcbe-filters\、README）
+         release\PicVault-<版本>-win64.zip（含 exe、依赖 DLL、mpcbe-filters\、README、LICENSE、NOTICE.md）
 
   需要：
     · .NET Framework 4.x 的 csc.exe（Windows 自带）
@@ -159,6 +159,12 @@ if (-not $SkipZip) {
     }
     $readme = Join-Path $repo 'README.md'
     if (Test-Path $readme) { Add-File $readme 'PicVault/README.md' }
+    # GPLv3 要求随二进制分发许可全文；NOTICE 标注随包的 MPC-BE 第三方组件归属与源码获取方式
+    foreach ($doc in @('LICENSE', 'NOTICE.md')) {
+        $p = Join-Path $repo $doc
+        if (-not (Test-Path $p)) { Fail "缺少 $doc（GPLv3 分发需要随包附带）" }
+        Add-File $p ('PicVault/' + $doc)
+    }
     $ar.Dispose(); $fs.Dispose()
     Write-Host ("    {0} ({1:N0} 字节)" -f (Split-Path $zip -Leaf), (Get-Item $zip).Length)
 }

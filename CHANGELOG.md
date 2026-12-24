@@ -14,6 +14,12 @@
   - 内嵌软字幕：解码并叠加显示视频文件内嵌的文本字幕（SRT / ASS 等），播放栏「字幕」菜单可关闭字幕或切换字幕轨道
 - MPC-BE 组件精简：只随包附带实际用到的 18 个滤镜（MPCVideoDec、MpaDecFilter、MpcVideoRenderer64、MpcAudioRenderer + 14 个 splitter），其余未引用的 17 个组件已移除
 
+### 许可与第三方标注
+
+- 开源协议由 MIT 改为 GNU General Public License v3.0 或更高版本（GPL-3.0-or-later）：随包分发的 MPC-BE 滤镜以 GPLv3 授权，PicVault 整体随之以 GPLv3 发布（此前版本仍按其当时的 MIT 许可）
+- 新增 `NOTICE.md`：标注 MPC-BE 项目归属与版权、GPLv3 许可、随附 18 个滤镜的文件清单与用途、上游源码获取方式，以及 DirectShowLib（LGPL-2.1）、Microsoft Edge WebView2 SDK、glfx.js（MIT）等第三方组件
+- 发布包内随附 `LICENSE`（GPLv3 全文）与 `NOTICE.md`；README「许可」段与三个 C# 源文件、`web/index.html` 头部同步补充版权与许可声明
+
 ### 修复 / 优化
 
 - 修复视频缩略图卡片与图片卡片混排时的高度错位 / 重叠问题，瀑布流恢复与纯图片一致

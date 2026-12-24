@@ -63,6 +63,8 @@ Microsoft.Web.WebView2.WinForms.dll
 WebView2Loader.dll
 mpcbe-filters\            （18 个 MPC-BE 滤镜 .ax，视频解码 / 渲染 / 分离开关用）
 README.md
+LICENSE                   （GNU General Public License v3.0 全文）
+NOTICE.md                 （第三方组件与许可声明：MPC-BE 等）
 ```
 
 运行要求：Windows 10/11 x64 · .NET Framework 4.8（系统自带）· Microsoft Edge WebView2 Runtime
@@ -109,7 +111,7 @@ powershell -ExecutionPolicy Bypass -File build\build.ps1
 1. 首次运行时从 NuGet 下载 `Microsoft.Web.WebView2`，解出 `net462` 托管 DLL 与 `win-x64` 原生加载器到 `build/vendor/`
 2. 用 `csc` 编译 `dist/PicVault.exe`（内嵌 `web/index.html` 与图标，x64）
 3. 把依赖 DLL（含 `DirectShowLib.dll`）复制到 `dist/`
-4. 打包 `release/PicVault-<版本>-win64.zip`（exe、DLL、`mpcbe-filters/`、README）
+4. 打包 `release/PicVault-<版本>-win64.zip`（exe、DLL、`mpcbe-filters/`、README、LICENSE、NOTICE.md）
 
 ## 实现要点
 
@@ -129,4 +131,18 @@ powershell -ExecutionPolicy Bypass -File build\build.ps1
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。
+PicVault 是自由软件：你可以依据 **GNU General Public License v3.0 或更高版本（GPL-3.0-or-later）**
+重新分发和/或修改本程序。完整条款见 [LICENSE](LICENSE)（GPLv3 全文）。
+
+本程序不提供任何担保（NO WARRANTY），详见 LICENSE。
+
+### 第三方组件与 MPC-BE 归属
+
+- 随包附带的 `mpcbe-filters\*.ax`（18 个滤镜）来自 **MPC-BE**（Media Player Classic - Black Edition）项目
+  <https://github.com/Aleksoid1978/MPC-BE> · <https://mpc-be.org/>，版权所有 © MPC-BE 项目及其贡献者
+  （作者名单见上游仓库 `docs/Authors.txt`），以 **GPLv3** 授权。
+  PicVault 仅将这些滤镜原样随包附带、在运行时动态加载，未修改其源码；完整对应源码可从上述上游仓库获取。
+- 由于分发包内含 GPLv3 的 MPC-BE 二进制，PicVault 整体以 **GPLv3** 分发（1.3.0 起；此前以 MIT 发布的版本仍按 MIT）。
+- 其它随包组件：`DirectShowLib.dll`（LGPL-2.1）、Microsoft Edge WebView2 SDK（Microsoft 许可）、内联的 glfx.js（MIT）。
+
+完整的第三方声明、各组件许可与源码获取方式见 [NOTICE.md](NOTICE.md)。
