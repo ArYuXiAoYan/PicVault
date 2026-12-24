@@ -55,7 +55,7 @@
 
 ## 直接使用
 
-下载 `release/PicVault-1.3.0-win64.zip`，解压后双击 `PicVault.exe`。
+下载 `release/PicVault-1.3.1-win64.zip`，解压后双击 `PicVault.exe`。
 
 ```
 PicVault.exe
