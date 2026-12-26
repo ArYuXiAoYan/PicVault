@@ -1,7 +1,7 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
   PicVault 构建脚本
-  用法： powershell -ExecutionPolicy Bypass -File build\build.ps1 [-Version 1.3.0]
+  用法： powershell -ExecutionPolicy Bypass -File build\build.ps1 [-Version 1.3.2]
   产物： dist\PicVault.exe（含依赖 DLL）
          release\PicVault-<版本>-win64.zip（含 exe、依赖 DLL、mpcbe-filters\、README、LICENSE、NOTICE.md）
 
@@ -12,7 +12,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.3.1",
+    [string]$Version = "1.3.2",
     [switch]$SkipZip
 )
 
@@ -74,6 +74,7 @@ try {
     Copy-Item (Join-Path $repo 'src\PicVaultNative.cs') (Join-Path $work 'PicVaultNative.cs') -Force
     Copy-Item (Join-Path $repo 'src\MpcPlayer.cs')      (Join-Path $work 'MpcPlayer.cs') -Force
     Copy-Item (Join-Path $repo 'src\SubtitleSupport.cs') (Join-Path $work 'SubtitleSupport.cs') -Force
+    Copy-Item (Join-Path $repo 'src\VideoBar.cs')       (Join-Path $work 'VideoBar.cs') -Force
     Copy-Item (Join-Path $repo 'src\app.ico')           (Join-Path $work 'app.ico') -Force
     Copy-Item (Join-Path $repo 'web\index.html')        (Join-Path $work 'index.html') -Force
     foreach ($f in $need) { Copy-Item (Join-Path $vendor $f) (Join-Path $work $f) -Force }
@@ -108,6 +109,7 @@ try {
         'PicVaultNative.cs'
         'MpcPlayer.cs'
         'SubtitleSupport.cs'
+        'VideoBar.cs'
     )
     Push-Location $work
     try { & $csc @csArgs } finally { Pop-Location }

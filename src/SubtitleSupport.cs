@@ -75,6 +75,13 @@ namespace PicVaultSub
             if (e == null || string.IsNullOrEmpty(e.Text)) return;
             lock (gate)
             {
+                // 拖动/点击进度条跳转时，Matroska 分离器会从片头把已经发过的字幕样本重发一遍。
+                // 这里按 (起, 止, 文本) 去重，避免重复叠加显示。
+                for (int i = events.Count - 1; i >= 0; i--)
+                {
+                    SubEvent o = events[i];
+                    if (o.Start == e.Start && o.Stop == e.Stop && o.Text == e.Text) return;
+                }
                 events.Add(e);
                 if (events.Count > 20000) events.RemoveRange(0, 10000);
             }
@@ -318,7 +325,7 @@ namespace PicVaultSub
         public int EnumMediaTypes(out IEnumMediaTypes ppEnum) { Tr("EnumMediaTypes"); ppEnum = null; return SubGuid.E_NOTIMPL; }
         public int QueryInternalConnections(IPin[] ppPins, ref int nPin) { nPin = 0; return SubGuid.S_OK; }
         public int EndOfStream() { Tr("EndOfStream"); return SubGuid.S_OK; }
-        public int BeginFlush() { Tr("BeginFlush"); Filter.Store.Clear(); return SubGuid.S_OK; }
+        public int BeginFlush() { Tr("BeginFlush"); return SubGuid.S_OK; }   // 不清空：跳转后旧字幕仍可用于回看位置，重发的样本由 Add 去重
         public int EndFlush() { Tr("EndFlush"); return SubGuid.S_OK; }
         public int NewSegment(long tStart, long tStop, double dRate) { Tr("NewSegment"); return SubGuid.S_OK; }
 

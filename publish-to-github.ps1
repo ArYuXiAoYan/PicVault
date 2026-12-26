@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
   把 PicVault 推送到 GitHub 仓库（一次性提交，无需本地安装 git）
 
@@ -23,7 +23,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Token,
     [string]$Repo = "ArYuXiAoYan/PicVault",
     [string]$Branch = "main",
-    [string]$Version = "1.3.0",
+    [string]$Version = "1.3.2",
     [switch]$Private,
     [switch]$CreateRelease
 )

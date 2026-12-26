@@ -621,6 +621,24 @@ public class MpcGraphPlayer : IDisposable
     public void StopPlay() { try { mc.Stop(); } catch { } }
     public long Duration() { try { long d; ms.GetDuration(out d); return d; } catch { return 0; } }
     public long Position() { try { long p; ms.GetCurrentPosition(out p); return p; } catch { return 0; } }
+    // 取走滤镜图里排队的事件；遇到 EC_COMPLETE（播放到结尾）返回 true
+    public bool TakeCompleted()
+    {
+        bool done = false;
+        try
+        {
+            IMediaEventEx ev = graph as IMediaEventEx;
+            if (ev == null) return false;
+            EventCode code; IntPtr p1, p2;
+            while (ev.GetEvent(out code, out p1, out p2, 0) == 0)
+            {
+                if (code == EventCode.Complete) done = true;
+                ev.FreeEventParams(code, p1, p2);
+            }
+        }
+        catch { }
+        return done;
+    }
     public void Seek(long pos) { try { ms.SetPositions(new DsLong(pos), AMSeekingSeekingFlags.AbsolutePositioning, null, AMSeekingSeekingFlags.NoPositioning); } catch { } }
     public int SetVolume(int v) { try { return ba.put_Volume(v); } catch { return -1; } }
     public int GetVolume() { try { int v; ba.get_Volume(out v); return v; } catch { return -1; } }

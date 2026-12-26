@@ -999,6 +999,7 @@ body.dark .fg-act:hover{background:rgba(255,255,255,.12);color:var(--ink)}
 body.dark .fg-input{background:#22263a;color:var(--ink);border-color:rgba(139,127,245,.5)}
 body.dark .chip{background:rgba(255,255,255,.08);color:var(--ink-2)}
 body.dark .chip:hover{background:rgba(255,255,255,.14)}
+body.dark .chip.on,body.dark .chip.on:hover{background:var(--accent);color:#fff}
 body.dark .side-btn.ghost{background:rgba(255,255,255,.07);color:var(--ink-2)}
 body.dark .side-btn.ghost:hover{background:rgba(255,255,255,.13)}
 body.dark .bg-type-list li:hover{background:rgba(255,255,255,.08)}
@@ -1145,7 +1146,9 @@ body.glass .switch{background:rgba(120,130,150,.45)}
 
   <div class="stat-lines">
     <div>图片数量：<b id="statCount">0</b></div>
-    <div>占用空间：<b id="statSize">0 MB</b></div>
+    <div>图片占用空间：<b id="statSize">0 MB</b></div>
+    <div>视频数量：<b id="statVideoCount">0</b></div>
+    <div>视频占用空间：<b id="statVideoSize">0 MB</b></div>
     <div id="statSrcLine">图源：<b id="statSrc">未选择</b></div>
   </div>
 
@@ -1261,6 +1264,12 @@ body.glass .switch{background:rgba(120,130,150,.45)}
     </button>
     <button class="chip" data-sort="name">名称</button>
     <button class="chip" data-sort="size">大小</button>
+  </div>
+
+  <div class="nav-title">显示内容</div>
+  <div class="chip-row" id="kindRow">
+    <button class="chip on" data-kind="img">图片</button>
+    <button class="chip on" data-kind="vid">视频</button>
   </div>
 
   <div class="nav-title">快捷键</div>
@@ -1750,7 +1759,7 @@ let nvPaths = { cache: '', data: '' };
 function nvCacheInfo(d) {
   nvPaths = { cache: d.dir || '', data: d.dataDir || '' };
   const el = $('#statCache');
-  if (el) el.textContent = fmtSize(d.bytes || 0) + (d.count ? ' · ' + d.count + ' 张' : '');
+  if (el) el.textContent = fmtSize(d.bytes || 0) + ((d.count || d.vcount) ? ' · ' + (d.count || 0) + ' 张' + (d.vcount ? ' · 视频 ' + d.vcount : '') : '');
   if (el && d.dir) el.title = '缓存目录：' + d.dir;
 }
 
@@ -1776,6 +1785,8 @@ function nvOnMessage(d) {
     case 'cacheInfo': nvCacheInfo(d); break;
     case 'cacheCleared':
       // 让宿主重新扫描一遍，缩略图会重新生成并推送
+      videoGenQueue.length = 0;
+      videoThumbQueue.length = 0;
       state.sources.forEach(s => {
         if (s.kind !== 'native') return;
         s.items.forEach(it => { it.thumb = null; it.thumbState = 0; it.preview = null; it._thumbAt = 0; it._tries = 0; });
@@ -1784,10 +1795,11 @@ function nvOnMessage(d) {
       });
       rebuildItems();
       refresh(false);
-      toast('小抄丢掉啦～' + (d.count || 0) + ' 张，人家会重新记住的♡');
+      toast('小抄丢掉啦～' + (d.count || 0) + ' 张照片、' + (d.vcount || 0) + ' 个视频的缩略图，人家会重新记住的♡');
       break;
     case 'revealed': break;
-    case 'videoClosed': document.body.classList.remove('video-on'); break;
+    case 'videoClosed': document.body.classList.remove('video-on'); playingItem = null; break;
+    case 'videoNav': nvVideoNav(d.dir | 0); break;
   }
 }
 
@@ -1805,6 +1817,8 @@ const state = {
   srcFilter: null,
   sort: 'date',
   asc: false,
+  showImg: true,        // 显示内容：图片
+  showVid: true,        // 显示内容：视频（两者可多选，但至少保留一个）
   query: '',
   cols: 4,
   userCols: false,
@@ -2057,6 +2071,9 @@ function loadStore() {
     rebuildFavSet();
     if (s.sort) state.sort = s.sort;
     if (typeof s.asc === 'boolean') state.asc = s.asc;
+    if (typeof s.showImg === 'boolean') state.showImg = s.showImg;
+    if (typeof s.showVid === 'boolean') state.showVid = s.showVid;
+    if (!state.showImg && !state.showVid) { state.showImg = true; state.showVid = true; }
     if (typeof s.cols === 'number') { state.cols = s.cols; state.userCols = true; }
     if (typeof s.sidebarW === 'number') setSidebarWidth(s.sidebarW);
     if (typeof s.pinned === 'boolean') state.pinned = s.pinned;
@@ -2083,6 +2100,7 @@ function saveStore() {
     localStorage.setItem(STORE_KEY, JSON.stringify({
       favGroups: state.favGroups, favCurrent: state.favCurrent,
       sort: state.sort, asc: state.asc, cols: state.cols,
+      showImg: state.showImg, showVid: state.showVid,
       sidebarW: state.sidebarW, pinned: state.pinned,
       view: state.view, folder: state.folder, folderRootOnly: state.folderRootOnly, srcFilter: state.srcFilter,
       bg: state.bgUrl, bgOpacity: state.bgOpacity, bgBlur: state.bgBlur,
@@ -2476,6 +2494,28 @@ function renderSortChips() {
     c.classList.toggle('on', on);
     const label = { date: '时间', name: '名称', size: '大小' }[c.dataset.sort];
     c.innerHTML = label + (on ? (state.asc ? arrows.asc : arrows.desc) : '');
+  });
+}
+
+/* ---------------- 显示内容：图片 / 视频 可多选，至少一个 ---------------- */
+$('#kindRow').addEventListener('click', e => {
+  const b = e.target.closest('.chip');
+  if (!b) return;
+  if (b.dataset.kind === 'img') {
+    if (state.showImg && !state.showVid) return;   // 只剩图片时不允许取消
+    state.showImg = !state.showImg;
+  } else {
+    if (state.showVid && !state.showImg) return;   // 只剩视频时不允许取消
+    state.showVid = !state.showVid;
+  }
+  renderKindChips();
+  saveStore();
+  refresh(true);
+});
+function renderKindChips() {
+  $$('#kindRow .chip').forEach(c => {
+    const on = c.dataset.kind === 'img' ? state.showImg : state.showVid;
+    c.classList.toggle('on', on);
   });
 }
 
@@ -3228,6 +3268,11 @@ function buildList() {
   }
   else if (state.view === 'source') arr = arr.filter(i => i.srcId === state.srcFilter);
 
+  // 显示内容：只在“图片”或只在“视频”时过滤；两者都开或都关（不会发生）不过滤
+  if (state.showImg !== state.showVid) {
+    arr = arr.filter(i => (state.showVid ? !!i.video : !i.video));
+  }
+
   const q = state.query.toLowerCase();
   if (q) arr = arr.filter(i => (i.srcName + '/' + i.path).toLowerCase().includes(q));
 
@@ -3726,15 +3771,33 @@ function openItem(idx) {
   if (it.video) { playVideo(it); return; }
   openLightbox(idx);
 }
+let playingItem = null;          // 正在内嵌播放的那一项（用于上一个 / 下一个视频）
 function playVideo(it) {
   if (!NATIVE) { toast('网页版没法内嵌播放器啦～去桌面版嘛'); return; }
+  playingItem = it;
   document.body.classList.add('video-on');
   nvSend('videoPlay', { srcId: it.srcId, rel: it.path }).then(r => {
     if (!r || !r.ok) {
       document.body.classList.remove('video-on');
+      if (playingItem === it) playingItem = null;
       toast('播放器没打开呢…' + ((r && r.err) || ''), 'warn');
     }
   });
+}
+/* 播放栏的上一个 / 下一个：在当前列表（state.list）里找相邻的视频项（跳过图片） */
+function nvVideoNav(dir) {
+  if (!playingItem) return;
+  let list = state.list || [];
+  let idx = list.indexOf(playingItem);
+  if (idx < 0) idx = list.findIndex(x => x && x.srcId === playingItem.srcId && x.path === playingItem.path);
+  if (idx < 0) { list = getSorted(state.sort, state.asc); idx = list.indexOf(playingItem); }   // 不在当前视图时回退到全量排序数组
+  if (idx < 0) return;
+  const step = dir > 0 ? 1 : -1;
+  for (let i = idx + step; i >= 0 && i < list.length; i += step) {
+    const it = list[i];
+    if (it && it.video) { playVideo(it); return; }
+  }
+  toast(dir > 0 ? '已经是最后一个视频啦～' : '已经是第一个视频啦～');
 }
 
 /* 卡片交互 */
@@ -4036,10 +4099,17 @@ async function copyText(txt) {
 /* ---------------- 统计 / 文件夹 / 图源 ---------------- */
 function updateStats() {
   const n = state.items.length, sn = state.sources.length;
-  $('#statCount').textContent = n.toLocaleString();
+  let imgN = 0, imgB = 0, vidN = 0, vidB = 0;
+  for (const i of state.items) {
+    if (i.video) { vidN++; vidB += i.size || 0; }
+    else { imgN++; imgB += i.size || 0; }
+  }
+  $('#statCount').textContent = imgN.toLocaleString();
   $('#cAll').textContent = n;
   $('#cFav').textContent = state.fav.size;
-  $('#statSize').textContent = fmtSize(state.items.reduce((s, i) => s + i.size, 0));
+  $('#statSize').textContent = fmtSize(imgB);
+  $('#statVideoCount').textContent = vidN.toLocaleString();
+  $('#statVideoSize').textContent = fmtSize(vidB);
   $('#statSrc').textContent = sn ? (sn === 1 ? state.sources[0].name : sn + ' 个图源') : '未选择';
   $('#srcCount').textContent = sn;
 }
@@ -4865,7 +4935,7 @@ $('#restoreBtn').onclick = () => restoreSavedSources();
 $('#emptyRestore').onclick = () => restoreSavedSources();
 $('#clearCacheBtn').onclick = (ev) => {
   const btn = (ev && ev.currentTarget) || $('#clearCacheBtn');
-  showConfirm(btn, '清理缩略图缓存？图片和收藏都不会丢，之后会重新生成哦', () => {
+  showConfirm(btn, '清理缩略图缓存？照片和视频的缩略图都会清掉，图片和收藏都不会丢，之后会重新生成哦', () => {
     if (NATIVE) { nvSend('clearCache'); return; }
     clearThumbCache();
   });
@@ -5638,6 +5708,7 @@ const escAttr = esc;
   if (state.userCols) { state.cols = state.cols; } else { autoCols(); }
   applyCols();
   renderSortChips();
+  renderKindChips();
   if (state.sort) {
     $$('#sortRow .chip').forEach(c => c.classList.toggle('on', c.dataset.sort === state.sort));
     renderSortChips();
