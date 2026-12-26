@@ -4,7 +4,8 @@
 
 - 仓库：<https://github.com/ArYuXiAoYan/PicVault>
 - 全部下载：<https://github.com/ArYuXiAoYan/PicVault/releases>
-- 单版本文件（可直接贴到 GitHub Release 正文）：[`docs/release-notes/`](docs/release-notes/)
+- 单版本文件（每个已发布版本的 GitHub Release 正文与之对应）：[`docs/release-notes/`](docs/release-notes/)
+- 归档约定、各版本安装包的大小与 SHA-256 校验值：[`docs/release-notes/README.md`](docs/release-notes/README.md)
 - 原始记录：[`CHANGELOG.md`](CHANGELOG.md)
 
 ## 版本一览
@@ -22,6 +23,8 @@
 | [v1.1.1](#v1.1.1) | 未单独发布 | 缩略图 EXIF 方向修复 |
 | [v1.1.0](#v1.1.0) | 2026-12-14 | 索引记忆 + 增量更新 · 多选与批量 · 回收站删除 · 收藏分组增强 · toast 重做 |
 | [v1.0.0](#v1.0.0) | 2026-12-12 | 首个整理发布版本：多图源 · 瀑布流 · 目录树 · 收藏分组 · 大图灯箱 |
+
+> 每个版本的下载行都附有安装包的 SHA-256；完整归档索引（版本、发布日期、文件名、大小、字节数、SHA-256）见 [`docs/release-notes/README.md`](docs/release-notes/README.md)。
 
 ---
 
@@ -48,7 +51,7 @@
 - 删除照片时自动清理它的缩略图缓存（含超大图 `_big` 预览，直接删除不进回收站）；只删该照片的缩略图，不动其它照片
 - 启动扫描清理失效缩略图：发现图片已被删除、或已被替换（大小 / 修改时间变了）时，自动删掉对应的旧缩略图；增量校验与全量扫描两条路径都会处理
 
-**下载**：[`PicVault-1.3.2-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.3.2/PicVault-1.3.2-win64.zip)（21.1 MB，22,108,146 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.3.2)
+**下载**：[`PicVault-1.3.2-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.3.2/PicVault-1.3.2-win64.zip)（21.1 MB，22,108,146 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.3.2) · SHA-256 `ce67506cf6915f1c407adf47d8d86d6c5aa96fc716ee459d29f41ce21f675fe8`
 
 ---
 
@@ -60,7 +63,7 @@
 
 - 修复多选图片删除后底部批量工具栏仍停留并显示「已选 N 张」：删除成功后同步选择集与工具栏——已删除项移出选择，全部删完时工具栏自动收起；有删除失败的项时只保留失败项，工具栏显示剩余数量
 
-**下载**：[`PicVault-1.3.1-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.3.1/PicVault-1.3.1-win64.zip)（21.7 MB，22,714,213 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.3.1)
+**下载**：[`PicVault-1.3.1-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.3.1/PicVault-1.3.1-win64.zip)（21.7 MB，22,714,213 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.3.1) · SHA-256 `cf1ae0a06cdf815cb04b2069f780b66b80d6a9f6ac1831e557fa017146b4b99a`
 
 ---
 
@@ -73,7 +76,7 @@
 - 修复多选图片删除后底部批量工具栏仍停留并显示「已选 N 张」：删除成功后同步选择集与工具栏——已删除项移出选择，全部删完时工具栏自动收起；有删除失败的项时只保留失败项，工具栏显示剩余数量
 - 无视频功能的 1.2.x 维护版本（基于 1.2.2）：保留纯图片库功能，不含视频缩略图、内置播放器与字幕
 
-**下载**：[`PicVault-1.2.3-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.2.3/PicVault-1.2.3-win64.zip)（340 KB，348,253 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.2.3)
+**下载**：[`PicVault-1.2.3-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.2.3/PicVault-1.2.3-win64.zip)（340 KB，348,253 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.2.3) · SHA-256 `cf9292a167902225e41e20c28865469c685291db7cf48a7403e8ec2383fe83f5`
 
 ---
 
@@ -104,7 +107,7 @@
 - 修复视频缩略图卡片与图片卡片混排时的高度错位 / 重叠问题，瀑布流恢复与纯图片一致
 - 切换字幕轨道后播放进度保持、英文字幕可正常显示
 
-**下载**：[`PicVault-1.3.0-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.3.0/PicVault-1.3.0-win64.zip)（21.7 MB，22,713,914 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.3.0)
+**下载**：[`PicVault-1.3.0-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.3.0/PicVault-1.3.0-win64.zip)（21.7 MB，22,713,914 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.3.0) · SHA-256 `2411909af750ae2366f3bc1a99d85a33fde12135d3acc422be97430f0c3392ef`
 
 ---
 
@@ -126,7 +129,7 @@
   - 改为 LSD 基数排序（按 size 的 IEEE754 位模式做 4 轮 16 位稳定基数排序），23.7 万张 size 升序约 74ms、降序约 63ms（原约 143/126ms）
   - 新增排序结果缓存 sortCache / getSorted()：date/size/name 各方向只排一次；切视图、搜索、局部刷新只在已排序数组上 filter；state.items 变化（rebuildItems）时自动失效
 
-**下载**：[`PicVault-1.2.2-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.2.2/PicVault-1.2.2-win64.zip)（340 KB，348,149 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.2.2)
+**下载**：[`PicVault-1.2.2-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.2.2/PicVault-1.2.2-win64.zip)（340 KB，348,149 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.2.2) · SHA-256 `fb6d9835383bb9271394cac6cfa9f524b87aab2c331f472e7c4f32a4d8b152f2`
 
 ---
 
@@ -151,7 +154,7 @@
   - 所有确认气泡强制夹在视口内（水平 + 垂直），倒三角仍对准锚点
 - 修复：收起侧栏后原位置残留一条细白线（侧栏宽度拖拽手柄只在侧栏展开且常驻时显示）
 
-**下载**：[`PicVault-1.2.1-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.2.1/PicVault-1.2.1-win64.zip)（345 KB，353,391 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.2.1)
+**下载**：[`PicVault-1.2.1-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.2.1/PicVault-1.2.1-win64.zip)（345 KB，353,391 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.2.1) · SHA-256 `c55ac0b2eda267796b1f5be68c3212874b16d85e5dd1c18e94b4bc59cd6e3631`
 
 ---
 
@@ -172,7 +175,7 @@
   - 新增单实例保护：再次启动会激活已有窗口并静默退出
   - 初始化失败时清理占用 %APPDATA%\PicVault\webview 的残留 msedgewebview2 进程并重试一次
 
-**下载**：[`PicVault-1.2.0-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.2.0/PicVault-1.2.0-win64.zip)（334 KB，342,404 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.2.0)
+**下载**：[`PicVault-1.2.0-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.2.0/PicVault-1.2.0-win64.zip)（334 KB，342,404 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.2.0) · SHA-256 `e99cf1185a029c3281f89b9309e18519c17b0e1f8a415e2e7ae5251b35ccc7ae`
 
 ---
 
@@ -226,7 +229,7 @@
 - 右键「收藏到」二级菜单改为点击展开、点击后主菜单不再消失
 - 拖拽框选出现蓝色文本选区（图墙禁用 user-select）
 
-**下载**：[`PicVault-1.1.2-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.1.2/PicVault-1.1.2-win64.zip)（333 KB，340,791 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.1.2)
+**下载**：[`PicVault-1.1.2-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.1.2/PicVault-1.1.2-win64.zip)（333 KB，340,791 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.1.2) · SHA-256 `b31821cb7456940df36faa41c5e55068c7944950a00b7014ce4bbda9b1e10cc2`
 
 ---
 
@@ -277,7 +280,7 @@
 - `GetItemList` 兼容 `object[]` / `IDictionary` 两种反序列化形态
 - 另含 1.0.0 的全部修复（扫描数量翻倍、取消失效、缩略图全量、大图空白、进度条卡死、缩放卡顿等）
 
-**下载**：[`PicVault-1.1.0-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.1.0/PicVault-1.1.0-win64.zip)（303 KB，310,475 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.1.0)
+**下载**：[`PicVault-1.1.0-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.1.0/PicVault-1.1.0-win64.zip)（303 KB，310,475 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.1.0) · SHA-256 `d0236c417c4f467b6aa131bbdde3abd0db54c33622c786b0d6c88a0fb96ed477`
 
 ---
 
@@ -314,7 +317,7 @@
 - 进度条在 done 丢失时永久卡住 → 5 秒看门狗 + 目录不可用也补发 done
 - 窗口缩放卡死 → 瀑布流布局改为一次读取批量写入
 
-**下载**：[`PicVault-1.0.0-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.0.0/PicVault-1.0.0-win64.zip)（288 KB，294,750 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.0.0)
+**下载**：[`PicVault-1.0.0-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.0.0/PicVault-1.0.0-win64.zip)（288 KB，294,750 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.0.0) · SHA-256 `4f4249fe53c3e29250a32766c9b2c73668c325dc6c70b465d273b6c9b57d9701`
 
 ---
 

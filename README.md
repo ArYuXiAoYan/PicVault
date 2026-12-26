@@ -6,7 +6,7 @@
 界面用 WebView2 承载，**文件系统、缩略图、持久化、视频播放全部由 C# 宿主完成**——
 不走浏览器的 File System Access API，所以没有权限弹窗，启动即恢复到上次的状态。
 
-> 更新日志：[各版本更新说明 RELEASE_NOTES.md](RELEASE_NOTES.md)（每版独立文件在 [docs/release-notes/](docs/release-notes/)） · [CHANGELOG.md](CHANGELOG.md)
+> 更新日志：[各版本更新说明 RELEASE_NOTES.md](RELEASE_NOTES.md)（每版独立文件在 [docs/release-notes/](docs/release-notes/)，含归档约定与各版本安装包的大小、字节数、SHA-256） · [CHANGELOG.md](CHANGELOG.md)
 
 ![主界面](screenshots/01-main.png)
 
@@ -105,7 +105,7 @@ lib/DirectShowLib.dll   DirectShow 互操作库
 build/build.ps1         一键构建脚本
 screenshots/            截图
 release/                预编译发布包
-docs/release-notes/     各版本更新日志（每个版本一个 Markdown 文件）
+docs/release-notes/     各版本更新日志（每个版本一个 Markdown 文件；README.md 为索引、归档约定与安装包校验值）
 CHANGELOG.md            更新记录（原始）
 RELEASE_NOTES.md        各版本更新日志汇总
 LICENSE / NOTICE.md     许可与第三方声明

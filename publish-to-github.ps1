@@ -16,7 +16,10 @@
     · 仓库不存在会自动创建（默认 public，-Private 改为 private）
     · 会把 web/ src/ build/ screenshots/ README.md LICENSE .gitignore 等提交为一次 commit
     · dist/ build/vendor/ release/*.zip 不提交（.gitignore 已排除）
-    · -CreateRelease 会额外建一个 Release 并上传 release\PicVault-<版本>-win64.zip
+    · -CreateRelease 会额外建一个 Release 并上传 release\PicVault-<版本>-win64.zip；
+      Release 正文自动取 docs\release-notes\v<版本>.md（单版本发行说明，去掉一级标题后
+      接在「Windows 桌面版，解压后运行 PicVault.exe。」之后），找不到该文件才用占位说明
+    · 若该版本的 Release 已存在，则改为更新正文并替换同名附件
 #>
 [CmdletBinding()]
 param(
@@ -156,12 +159,33 @@ if ($CreateRelease) {
     $asset = Join-Path $root "release\PicVault-$Version-win64.zip"
     if (-not (Test-Path $asset)) { Write-Host "    跳过：找不到 $asset" -ForegroundColor Yellow }
     else {
-        $rel = Invoke-Api POST "/repos/$Repo/releases" @{
-            tag_name = $tag
-            name     = "PicVault $Version"
-            body     = "Windows 桌面版，解压后运行 PicVault.exe。"
-            draft    = $false
-            prerelease = $false
+        # Release 正文：优先用该版本的单版本发行说明 docs\release-notes\v<版本>.md（与仓库内文档保持一致）
+        $lead = "Windows 桌面版，解压后运行 PicVault.exe。"
+        $notePath = Join-Path $root "docs\release-notes\v$Version.md"
+        if (Test-Path $notePath) {
+            $note = [IO.File]::ReadAllText($notePath, [Text.Encoding]::UTF8).Trim()
+            $note = $note -replace '(?m)\A# [^\r\n]*\r?\n+', ''
+            $body = $lead + "`n`n" + $note
+            Ok "Release 正文取自 docs\release-notes\v$Version.md"
+        } else {
+            $body = $lead
+            Write-Host "    未找到 docs\release-notes\v$Version.md，正文使用占位说明" -ForegroundColor Yellow
+        }
+        $existing = Invoke-Api GET "/repos/$Repo/releases/tags/$tag" -Allow404
+        if ($existing) {
+            $rel = Invoke-Api PATCH "/repos/$Repo/releases/$($existing.id)" @{ body = $body }
+            Ok "Release $tag 已存在，已更新正文"
+            foreach ($a in @($existing.assets)) {
+                if ($a.name -eq (Split-Path $asset -Leaf)) { Invoke-Api DELETE "/repos/$Repo/releases/assets/$($a.id)" | Out-Null }
+            }
+        } else {
+            $rel = Invoke-Api POST "/repos/$Repo/releases" @{
+                tag_name = $tag
+                name     = "PicVault $Version"
+                body     = $body
+                draft    = $false
+                prerelease = $false
+            }
         }
         $uploadUrl = ($rel.upload_url -replace '\{.*\}', '') + "?name=" + [uri]::EscapeDataString((Split-Path $asset -Leaf))
         $bytes = [IO.File]::ReadAllBytes($asset)
