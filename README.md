@@ -8,8 +8,6 @@
 
 > 更新日志：[各版本更新说明 RELEASE_NOTES.md](RELEASE_NOTES.md)（每版独立文件在 [docs/release-notes/](docs/release-notes/)，含归档约定与各版本安装包的大小、字节数、SHA-256） · [CHANGELOG.md](CHANGELOG.md)
 
-![主界面](screenshots/01-main.png)
-
 ## 特性
 
 | 能力 | 说明 |
@@ -27,6 +25,7 @@
 | 拖出文件 | 图墙卡片可直接拖到资源管理器或聊天软件，得到真实图片文件（宿主原生 OLE 拖拽，多选整组拖出） |
 | 图源抽屉 | 侧栏「图源」列表可折叠展开，展开高度正好 4 个图源条目，超出滚动 |
 | 界面主题 | 侧栏 UI 模块：背景图（更换/移除/透明度/亮度/模糊类型：高斯·径向·移轴·场景·镜头）、侧栏不透明度、液态玻璃菜单及强度、深色模式，全部持久化 |
+| 界面风格 | 1.3.3 起为黑白中性主题：纯色底 + 细线分组 + 单色线性图标，浅色 / 深色两套配色；主操作按钮为前景色实底，悬停才显示卡片操作，无渐变与投影 |
 | 单实例 | 再次启动会激活已有窗口并退出；WebView2 初始化失败时清理残留进程并重试 |
 | 缩略图 | 宿主用 GDI+ 降采样到 560px JPEG，落盘缓存；**按需生成**（当前屏 + 前方约 20 张） |
 | 缩略图清理 | 删除照片时自动删掉它的缩略图缓存（直接删除不进回收站）；启动扫描发现图片被删或已被替换时也会清掉旧缩略图；侧栏「清理缩略图缓存」一键清空照片与视频缩略图 |
@@ -49,19 +48,9 @@
 | 退出播放 | 窗口右上角「退出播放」悬浮按钮，任何时候都能一键结束播放回到图库（全屏时同样可用） |
 | 内嵌软字幕 | 解码并叠加显示视频文件内嵌的文本字幕（SRT / ASS 等）；播放栏显示当前字幕轨名（无字幕时显示「无字幕」），点击弹出菜单可关闭字幕或切换其它字幕轨 |
 
-## 截图
-
-| 收藏分组 | 扫描进度 |
-|---|---|
-| ![](screenshots/02-favorites.png) | ![](screenshots/03-scan.png) |
-
-| 大图 | 缩略图按需加载 |
-|---|---|
-| ![](screenshots/04-lightbox.png) | ![](screenshots/05-thumbnails.png) |
-
 ## 直接使用
 
-下载 `release/PicVault-1.3.2-win64.zip`，解压后双击 `PicVault.exe`。
+下载 [`PicVault-1.3.3-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.3.3/PicVault-1.3.3-win64.zip)，解压后双击 `PicVault.exe`。
 
 ```
 PicVault.exe
@@ -99,11 +88,10 @@ src/PicVaultNative.cs   宿主主源码（C#：窗口、扫描、缩略图、持
 src/MpcPlayer.cs        视频播放与抓帧：DirectShow 建图、MPC 滤镜加载、EVR 渲染、缩略图抓帧
 src/SubtitleSupport.cs  内嵌文本字幕的解析与叠加渲染（DirectShow 字幕接收 + 透明覆盖层）
 src/VideoBar.cs         视频播放控制栏（不抢焦点的分层浮窗、进度条 / 音量面板 / 字幕菜单等）
-src/app.ico             图标
+src/app.ico             应用图标（黑白线性相册符号，16–256px 共 9 个尺寸）
 web/index.html          界面（编译时以 index.html 资源嵌入 exe）
 lib/DirectShowLib.dll   DirectShow 互操作库
 build/build.ps1         一键构建脚本
-screenshots/            截图
 release/                预编译发布包
 docs/release-notes/     各版本更新日志（每个版本一个 Markdown 文件；README.md 为索引、归档约定与安装包校验值）
 CHANGELOG.md            更新记录（原始）
