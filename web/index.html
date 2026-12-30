@@ -39,7 +39,7 @@ body.dark{
 
 /* ---------- 基础 ---------- */
 html,body{height:100%;margin:0;padding:0;overflow:hidden}
-*{box-sizing:content-box}
+*{box-sizing:border-box}
 body{font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",system-ui,-apple-system,sans-serif;font-size:14px;line-height:1.45;color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased}
 button,input{font-family:inherit}
 svg[fill="none"]{stroke:currentColor}
@@ -270,7 +270,7 @@ body.resizing .sidebar,body.resizing .main{transition:none}
 /* 图片网格（几何由 JS 写 --cols/--row/--gap 决定，不要改） */
 .stage{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;padding:0 22px 90px}
 .grid{display:grid;grid-template-columns:repeat(var(--cols,4),minmax(0,1fr));grid-auto-rows:var(--row);gap:4px 16px;padding-top:96px;align-items:start}
-.gi{position:relative;border-radius:var(--r-card);overflow:hidden;background:var(--fill);cursor:zoom-in}
+.gi{position:relative;border-radius:var(--r-card);overflow:hidden;background:var(--fill);cursor:zoom-in;container-type:inline-size}
 .gi img{display:block;width:100%;height:auto;border-radius:3px;background:var(--fill);transition:filter .2s ease}
 .gi:hover img{filter:brightness(.96)}
 .gi.fav::after{content:"★";position:absolute;top:7px;right:8px;color:#FBBF24;font-size:14px;line-height:1;text-shadow:0 1px 3px rgba(0,0,0,.6);pointer-events:none;z-index:5}
@@ -286,12 +286,15 @@ body.resizing .sidebar,body.resizing .main{transition:none}
 .cap b{font-weight:600}
 .cap i{font-style:normal;font-size:10.5px;opacity:.78;margin-left:6px;font-variant-numeric:tabular-nums}
 .gi:hover .cap{opacity:1}
-.acts{position:absolute;left:0;right:0;bottom:8px;display:flex;justify-content:center;gap:4px;opacity:0;pointer-events:none;transition:opacity .16s ease;z-index:4}
+.acts{position:absolute;left:0;right:0;bottom:8px;display:flex;justify-content:center;gap:4px;opacity:0;pointer-events:none;transition:opacity .16s ease;z-index:4;padding:0 4px}
 .gi:hover .acts{opacity:1;pointer-events:auto}
-.pill{border:none;cursor:pointer;font-family:inherit;background:#18181B;color:#FAFAFA;font-size:11.5px;font-weight:600;padding:7px 11px;border-radius:var(--r-card);display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;line-height:1.1;transition:background .12s ease}
+.pill{border:none;cursor:pointer;font-family:inherit;background:#18181B;color:#FAFAFA;font-size:11.5px;font-weight:600;padding:7px 11px;border-radius:var(--r-card);display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;line-height:1.1;transition:background .12s ease;min-width:0;flex:0 1 auto}
 .pill svg{width:13px;height:13px;stroke:currentColor;display:block}
 .pill:hover{background:#27272A}
-.pill.icon{padding:7px 9px}
+.pill.icon{padding:7px 9px;flex:none}
+.pill .tg{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.pill .zi{display:none}
+@container (max-width:160px){.acts .tg{display:none}.acts .zi{display:block}.acts .pill[data-act="zoom"]{padding:7px 9px}}
 .pill.on{background:#FAFAFA;color:#18181B}
 .pill.on:hover{background:#E4E4E7}
 .pill.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
@@ -2751,7 +2754,9 @@ function makeCard(item, idx) {
   const acts = document.createElement('div');
   acts.className = 'acts';
   acts.innerHTML =
-    '<button class="pill" data-act="zoom">' + (isVid ? '播放' : '查看大图') + '</button>' +
+    '<button class="pill" data-act="zoom" title="' + (isVid ? '播放' : '查看大图') + '">' +
+    '<svg class="zi" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + (isVid ? '<path d="M7 4.5v15l12-7.5z"/>' : '<path d="M8 3H5a2 2 0 00-2 2v3M16 3h3a2 2 0 012 2v3M8 21H5a2 2 0 01-2-2v-3M16 21h3a2 2 0 002-2v-3"/>') + '</svg>' +
+    '<span class="tg">' + (isVid ? '播放' : '查看大图') + '</span></button>' +
     '<button class="pill icon ' + (state.fav.has(item.id) ? 'on' : '') + '" data-act="fav" title="收藏">' +
     '<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.6l2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8L6.6 20l1-6L3.3 10l6-.9z"/></svg></button>' +
     '<button class="pill icon" data-act="copy" title="复制路径">' +

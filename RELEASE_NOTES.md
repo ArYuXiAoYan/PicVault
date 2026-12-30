@@ -49,9 +49,14 @@
 - 新图标为黑白配色：深色圆角方块（`#18181B`）内嵌白色线性相册符号，与侧栏品牌标一致；ICO 含 16/20/24/32/40/48/64/128/256 共 9 个尺寸
 - 窗口、任务栏图标与 exe 文件图标同步更新
 
+### 界面修补（发布后修订）
+
+- 修复右键菜单项右侧超出菜单边界（悬停高亮条向右突出、右侧箭头被裁）：根因是界面重写时把全局 `box-sizing` 误设为 `content-box`，已改回 `border-box`，弹出层与面板的宽度计算恢复正常
+- 修复窄卡片（8 列、约 115px 宽）悬停时「查看大图 / 播放」操作条被卡片裁切：卡片宽度不足时该按钮改为纯图标（展开图标 / 播放三角），宽卡片仍显示文字
+
 ---
 
-**下载**：[`PicVault-1.3.3-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.3.3/PicVault-1.3.3-win64.zip)（21.7 MB，22,776,824 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.3.3) · SHA-256 `eebf888160ff197dd41a79c1057b748aee3d2969acfd655b5b2b1baffe14b129`
+**下载**：[`PicVault-1.3.3-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.3.3/PicVault-1.3.3-win64.zip)（21.7 MB，22,777,067 字节） · [Release 页面](https://github.com/ArYuXiAoYan/PicVault/releases/tag/v1.3.3) · SHA-256 `bfc473d4691b73b17a8516e4778aee16df92d6912afc77540524a1be6a32eec5`
 
 ---
 
