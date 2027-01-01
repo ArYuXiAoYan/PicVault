@@ -1361,9 +1361,17 @@ function showConfirm(anchor, text, onOk) {
   const ph = pop.offsetHeight || 96;
   let left = cx - pw / 2;
   left = Math.max(pad, Math.min(vw - pw - pad, left));
-  let top = cy - ph - 10;
+  let top;
   let arrow = 'bottom';
-  if (top < pad) { top = cy + 10; arrow = 'top'; }
+  if (isEl) {
+    // 元素锚点（按钮/菜单项）：气泡整体放在元素外侧，不压住元素本身；倒三角仍水平对准元素中心
+    const et = Math.max(pad, Math.min(vh, r.top)), eb = Math.max(pad, Math.min(vh, r.bottom));
+    top = et - ph - 12;
+    if (top < pad) { top = eb + 12; arrow = 'top'; }
+  } else {
+    top = cy - ph - 10;
+    if (top < pad) { top = cy + 10; arrow = 'top'; }
+  }
   // 弹窗整体不能超出视口
   if (top + ph > vh - pad) top = vh - ph - pad;
   if (top < pad) top = pad;
@@ -3425,11 +3433,8 @@ function bulkDelete(anchor) {
   const items = selItems();
   if (!items.length) return;
   const text = items.length === 1 ? '确认删除这张图片？' : '确认删除所选的全部图片？';
-  // 单张 → 指向图片可见部分的中央；多张 → 指向被点的「删除」按钮
-  const target = items.length === 1
-    ? (centerAnchor(items[0] && items[0]._card) || anchor || $('#bulkBar'))
-    : (anchor || $('#bulkBar'));
-  showConfirm(target, text, () => doDelete(items, 'bulk'));
+  // 确认气泡始终指向被点的「删除」按钮（单张、多张都一样）；指向图片中央的确认气泡只属于右键菜单里的「删除」
+  showConfirm(anchor || $('#bulkBar'), text, () => doDelete(items, 'bulk'));
 }
 
 async function doDelete(items, from) {

@@ -50,7 +50,7 @@
 
 ## 直接使用
 
-下载 [`PicVault-1.3.3-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.3.3/PicVault-1.3.3-win64.zip)，解压后双击 `PicVault.exe`。
+下载 [`PicVault-1.3.4-win64.zip`](https://github.com/ArYuXiAoYan/PicVault/releases/download/v1.3.4/PicVault-1.3.4-win64.zip)，解压后双击 `PicVault.exe`。
 
 ```
 PicVault.exe

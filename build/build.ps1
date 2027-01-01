@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
   PicVault 构建脚本
-  用法： powershell -ExecutionPolicy Bypass -File build\build.ps1 [-Version 1.3.3]
+  用法： powershell -ExecutionPolicy Bypass -File build\build.ps1 [-Version 1.3.4]
   产物： dist\PicVault.exe（含依赖 DLL）
          release\PicVault-<版本>-win64.zip（含 exe、依赖 DLL、mpcbe-filters\、README、LICENSE、NOTICE.md）
 
@@ -12,7 +12,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.3.3",
+    [string]$Version = "1.3.4",
     [switch]$SkipZip
 )
 

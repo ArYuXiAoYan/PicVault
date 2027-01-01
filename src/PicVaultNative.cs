@@ -2316,6 +2316,7 @@ namespace PicVault
 
         [DllImport("user32.dll")] static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
 
         internal void OnVidMessage(ref Message m)
         {
@@ -2525,6 +2526,10 @@ namespace PicVault
             if (vidTimer != null) vidTimer.Stop();
             if (vidHoverTimer != null) vidHoverTimer.Stop();
             HideVolPopup();
+            // 先把键盘焦点从 WebView2 收回主窗体，再隐藏网页：
+            // 若直接隐藏当前持有焦点的窗口，Windows 会把前台激活权交给 z 序里的下一个窗口（常是别的程序），
+            // 表现为点开视频后窗口突然失焦、被其他窗口盖住。把焦点先落到仍然可见的主窗体上，隐藏网页就不会触发前台切换。
+            try { this.Activate(); this.Focus(); } catch { }
             web.Visible = false;
             vidHost.Visible = true;
             vidHost.BringToFront();
@@ -2546,6 +2551,8 @@ namespace PicVault
             try { PicVaultSub.SubDiag.Sink = DiagLog; } catch { }
             vidPlayer = new MpcGraphPlayer();
             bool ok = vidPlayer.Open(full, vidHost.Handle, Math.Max(64, vidHost.ClientSize.Width), Math.Max(48, vidHost.ClientSize.Height));
+            // 播放器建图/开窗过程中若前台曾被别处抢走，这里再要回来一次（焦点仍在我们窗口时这一步无副作用）
+            try { if (!IsDisposed && GetForegroundWindow() != Handle) { this.Activate(); this.Focus(); } } catch { }
             try { File.WriteAllText(Path.Combine(dataDir, "video_last.log"), "ok=" + ok + " file=" + full + "\r\n" + vidPlayer.Log); } catch { }
             DiagLog("vopen_trace after_open ok=" + ok + " " + MemStat());
             if (!ok) { try { vidPlayer.Dispose(); } catch { } vidPlayer = null; VideoClose(false); return false; }
